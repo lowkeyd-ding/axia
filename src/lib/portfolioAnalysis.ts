@@ -1,35 +1,8 @@
 import type { Account, Position, Snapshot, TargetAllocation, Trade } from '@/types';
-import { calculateAllocationDeviations, validateTargetAllocation as validateTargetConfig, type AllocationCategory } from './targetAllocation';
+import { validateTargetAllocation as validateTargetConfig } from './targetAllocation';
 
-export const TARGET_CATEGORIES: Array<{ category: AllocationCategory; label: string }> = [
-  { category: 'stock', label: '股票' },
-  { category: 'fund', label: '基金' },
-  { category: 'bank_wealth_management', label: '银行理财' },
-  { category: 'cash', label: '现金' },
-];
-
-export interface AllocationDeviation {
-  category: string;
-  currentPercentage: number;
-  targetPercentage: number;
-  deviation: number;
-}
-
-export function validateTargetAllocation(allocations: TargetAllocation['allocations']): string | null {
+function validateTargetAllocation(allocations: TargetAllocation['allocations']): string | null {
   return validateTargetConfig({ name: '配置', allocations });
-}
-
-export function getAllocationDeviations(
-  current: Record<string, number>,
-  allocation?: TargetAllocation
-): AllocationDeviation[] {
-  if (!allocation) return [];
-  return calculateAllocationDeviations(current as Partial<Record<AllocationCategory, number>>, allocation).map((item) => ({
-    category: item.category,
-    currentPercentage: item.currentPercentage,
-    targetPercentage: item.targetPercentage,
-    deviation: item.deviation,
-  }));
 }
 
 export interface DataHealthIssue {
@@ -39,7 +12,7 @@ export interface DataHealthIssue {
   href: string;
 }
 
-const invalidNumber = (value: number) => !Number.isFinite(value) || Number.isNaN(value);
+const invalidNumber = (value: number) => !Number.isFinite(value);
 
 export function inspectDataHealth({
   accounts,
@@ -70,11 +43,4 @@ export function inspectDataHealth({
   add('snapshot-dates', dates.filter((date, i) => !/^\d{4}-\d{2}-\d{2}$/.test(date) || dates.indexOf(date) !== i).length, '快照日期存在重复或无效值。', '/snapshots');
   add('target-allocation', targetAllocations.filter((a) => Boolean(validateTargetAllocation(a.allocations))).length, '目标配置比例存在异常。', '/accounts');
   return issues;
-}
-
-export function summarizeDataHealth(issues: DataHealthIssue[]) {
-  return issues.reduce<Record<string, number>>((acc, issue) => {
-    acc[issue.id] = issue.count;
-    return acc;
-  }, {});
 }

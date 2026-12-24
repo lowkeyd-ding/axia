@@ -57,20 +57,18 @@ describe('priceApi - getPrice fallback', () => {
     vi.resetAllMocks();
   });
 
-  it('falls back to mock for known A-share when fetch fails', async () => {
+  it('returns no quote for known A-share when fetch fails', async () => {
     global.fetch = vi.fn(() => Promise.resolve({ ok: false } as Response));
 
     const result = await getPrice('600519');
-    expect(result?.symbol).toBe('600519');
-    expect(result?.source).toBe('manual');
+    expect(result).toBeNull();
   });
 
-  it('falls back to mock for known HK stock when fetch fails', async () => {
+  it('returns no quote for known HK stock when fetch fails', async () => {
     global.fetch = vi.fn(() => Promise.resolve({ ok: false } as Response));
 
     const result = await getPrice('00700');
-    expect(result?.symbol).toBe('00700');
-    expect(result?.source).toBe('manual');
+    expect(result).toBeNull();
   });
 
   it('returns null for unknown symbol when fetch fails', async () => {
@@ -88,10 +86,9 @@ describe('hkexRateClient - regression', () => {
     delete (process.env as Record<string, string | undefined>)['NEXT_PUBLIC_SUPABASE_ANON_KEY'];
   });
 
-  it('returns default rate when Supabase env vars are missing', async () => {
+  it('does not return invented settlement rates on failure', async () => {
     const result = await getHkexSettlementRate();
-    expect(result.rate.bid).toBeGreaterThan(0);
-    expect(result.rate.ask).toBeGreaterThan(0);
-    expect(result.source).toBe('default');
+    expect(result.rate).toBeNull();
+    expect(result.source).toBe('unavailable');
   });
 });

@@ -1,89 +1,33 @@
-/**
- * Shenzhen Stock Exchange HK Connect settlement-rate reader.
- * The exchange page publishes the latest settlement conversion ratios.
- */
+import type { HkexSettlementRates } from './fx';
+import { getBusinessDate } from './businessDate';
 
-import { createClient } from '@supabase/supabase-js';
-import type { HkexSettlementRates } from '@/lib/fx';
+const URL = 'https://www.szse.cn/szhk/hkbussiness/exchangerate/index.html';
 
-const SZSE_RATE_URL = 'https://www.szse.cn/szhk/hkbussiness/exchangerate/index.html';
-const FALLBACK_RATE: HkexSettlementRates = {
-  date: '2026-07-31',
-  bid: 0.86117,
-  ask: 0.86123,
-};
-
-let cachedRate: { rate: HkexSettlementRates; timestamp: number } | null = null;
-const CACHE_DURATION = 5 * 60 * 1000;
-
-function previousTradingDate(date = new Date()): string {
-  const result = new Date(date);
-  const day = result.getDay();
-  result.setDate(result.getDate() - (day === 1 ? 3 : day === 0 ? 2 : day === 6 ? 1 : 1));
-  return result.toISOString().slice(0, 10);
-}
-
-function parseDate(value: string): string | null {
-  const match = value.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
-  if (!match) return null;
-  return `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
-}
-
-function parseSzseRatePage(html: string, targetDate: string): HkexSettlementRates | null {
-  const rowPattern = /<tr[\s\S]*?<\/tr>/gi;
-  const rows = html.match(rowPattern) || [];
-  for (const row of rows) {
-    const text = row.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
-    const date = parseDate(text);
-    if (date !== targetDate) continue;
-    const values = text.match(/\d+(?:\.\d+)?/g)?.map(Number) || [];
-    const rates = values.filter((value) => value > 0 && value < 2);
-    if (rates.length >= 2) {
-      return { date, bid: rates[0], ask: rates[1] };
+// Never infer settlement from column order, a reference price or a calendar weekday.
+export function parseSzseRatePage(html: string, day?: string): HkexSettlementRates | null {
+  const pairs: HkexSettlementRates[] = [];
+  for (const table of html.match(/<table\b[^>]*>[\s\S]*?<\/table>/gi) ?? []) {
+    const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(row =>
+      [...row[1].matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)].map(cell=>cell[1].replace(/<[^>]+>|&nbsp;|\s/g,'')));
+    const labels = rows.find(row=>row.some(label=>label.includes('结算') && label.includes('买入')));
+    if (!labels) continue;
+    const index=(side:string)=>labels.findIndex(l=>l.includes('结算') && l.includes(side) && !l.includes('参考'));
+    const dateIndex=labels.findIndex(l=>l.includes('日期') || l.includes('交易日'));
+    for (const row of rows) {
+      const date=row[dateIndex]?.replaceAll('/','-');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date>getBusinessDate() || (day && date!==day)) continue;
+      const bid=Number(row[index('买入')]), ask=Number(row[index('卖出')]);
+      if (bid>0 && ask>0 && bid<2 && ask<2) pairs.push({date,bid,ask});
     }
   }
-  return null;
+  return pairs.sort((a,b)=>b.date.localeCompare(a.date))[0] ?? null;
 }
 
-async function fetchSzseRate(targetDate: string): Promise<HkexSettlementRates | null> {
+export async function getHkexSettlementRate(day?: string) {
   try {
-    const response = await fetch(SZSE_RATE_URL, { headers: { Accept: 'text/html' }, cache: 'no-store' });
-    if (!response.ok) return null;
-    return parseSzseRatePage(await response.text(), targetDate);
-  } catch (error) {
-    console.error('[hkexRateClient] SZSE fetch error:', error);
-    return null;
-  }
-}
-
-export async function getHkexSettlementRate(): Promise<{ rate: HkexSettlementRates; source: string }> {
-  const now = Date.now();
-  if (cachedRate && now - cachedRate.timestamp < CACHE_DURATION) {
-    return { rate: cachedRate.rate, source: 'cache' };
-  }
-
-  const targetDate = previousTradingDate();
-  const szseRate = await fetchSzseRate(targetDate);
-  if (szseRate) {
-    cachedRate = { rate: szseRate, timestamp: now };
-    return { rate: szseRate, source: 'szse' };
-  }
-
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (url && anonKey) {
-    try {
-      const supabase = createClient(url, anonKey);
-      const { data } = await supabase.from('hkex_rates').select('date, bid, ask').lte('date', targetDate).order('date', { ascending: false }).limit(1).single();
-      if (data) {
-        const rate = { date: data.date, bid: data.bid, ask: data.ask };
-        cachedRate = { rate, timestamp: now };
-        return { rate, source: 'supabase' };
-      }
-    } catch (error) {
-      console.error('[hkexRateClient] Supabase read error:', error);
-    }
-  }
-
-  return { rate: FALLBACK_RATE, source: 'default' };
+    const response=await fetch(URL,{signal:AbortSignal.timeout(6000),cache:'no-store'});
+    const rate=response.ok ? parseSzseRatePage(await response.text(),day) : null;
+    if (rate) return { rate,source:'szse' };
+  } catch { /* No fabricated or undated settlement rates. */ }
+  return {rate:null,source:'unavailable'};
 }

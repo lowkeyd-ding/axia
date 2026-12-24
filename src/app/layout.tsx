@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./agent.css";
+import { MarketProvider } from '@/components/MarketHistory';
+import { PrivacyBoundary } from '@/components/Privacy';
 import NavBar from "./NavBar";
 import { AuthProvider } from "@/components/AuthProvider";
-import { CloudSyncInitializer } from "./CloudSyncInitializer";
 
 export const metadata: Metadata = {
-  title: "AXIA | 理财伙伴",
-  description: "您的智能理财伙伴，轻松管理资产配置与投资组合",
+  title: "AXIA · 个人资产管理",
+  description: "记录账户、持仓、交易和资产快照",
 };
 
 export default function RootLayout({
@@ -16,11 +18,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" className="h-full antialiased scroll-smooth">
-      <body className="min-h-full flex flex-col bg-[linear-gradient(to_bottom,#f8fafc_0%,#ffffff_20%,#f8fafc_100%)] text-zinc-900 pb-16 md:pb-0">
+      <body className="min-h-full flex flex-col text-zinc-900 pb-20 md:pb-0">
         <AuthProvider>
-          <CloudSyncInitializer />
           <NavBar />
-          <div className="flex-1 w-full">{children}</div>
+          <div className="flex-1 w-full"><MarketProvider><PrivacyBoundary>{children}</PrivacyBoundary></MarketProvider></div>
         </AuthProvider>
       </body>
     </html>

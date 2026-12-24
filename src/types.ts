@@ -11,6 +11,13 @@ export interface Account {
   updatedAt: string;
 }
 
+export const ACCOUNT_TYPE_LABELS: Record<Account['type'], string> = {
+  bank: '银行',
+  securities: '证券',
+  fund: '基金',
+  other: '其他',
+};
+
 // Asset types
 export type AssetType = 'stock' | 'fund' | 'bank_wealth_management' | 'bank_cash';
 
@@ -29,6 +36,8 @@ export interface PriceSnapshot {
 
 // Position types
 export interface Position {
+  openingFx?:number;
+  quote?: {source:string; timestamp:string; tier:string};
   id: string;
   accountId: string;
   assetType: AssetType;
@@ -54,15 +63,26 @@ export interface Position {
 }
 
 // Asset type configuration
-export const ASSET_TYPE_CONFIG: Record<AssetType, { label: string; icon: string; color: string }> = {
-  stock: { label: '股票', icon: '📈', color: 'text-blue-600 bg-blue-100 border-blue-200' },
-  fund: { label: '基金', icon: '📊', color: 'text-purple-600 bg-purple-100 border-purple-200' },
-  bank_wealth_management: { label: '银行理财', icon: '🏦', color: 'text-amber-600 bg-amber-100 border-amber-200' },
-  bank_cash: { label: '现金', icon: '💰', color: 'text-emerald-600 bg-emerald-100 border-emerald-200' },
+export const ASSET_TYPE_CONFIG: Record<AssetType, { label: string; icon: import('@/components/Icon').IconName; color: string }> = {
+  stock: { label: '股票', icon: 'chart', color: 'text-blue-600 bg-blue-100 border-blue-200' },
+  fund: { label: '基金', icon: 'fund', color: 'text-indigo-700 bg-indigo-50 border-indigo-100' },
+  bank_wealth_management: { label: '银行理财', icon: 'bank', color: 'text-zinc-700 bg-zinc-50 border-zinc-200' },
+  bank_cash: { label: '现金', icon: 'wallet', color: 'text-blue-800 bg-blue-50 border-blue-200' },
 };
+
+export const ASSET_TYPES = Object.keys(ASSET_TYPE_CONFIG) as AssetType[];
+
+export function isBankProduct(type: AssetType) {
+  return type === 'bank_wealth_management' || type === 'bank_cash';
+}
 
 // Snapshot types
 export interface Snapshot {
+  /** Exact cutoff for intraday records. Date-only legacy records denote end of day. */
+  asOf?: string;
+  fxToCny?: Record<string, number>;
+  fxSource?: Record<string, string>;
+  exposure?: Record<string, number>;
   id: string;
   date: string;
   totalValue: number;
@@ -110,6 +130,9 @@ export interface PositionValue {
 
 // Lot types — individual buy lots for P&L tracking per buy point
 export interface Lot {
+  unitCost?: number;
+  opening?: boolean;
+  fxToCny?: number;
   id: string;
   positionId: string;
   quantity: number;         // 原买入数量
@@ -124,6 +147,10 @@ export interface Lot {
 
 // Trade types
 export interface Trade {
+  inKind?: boolean;
+  /** Broker RMB consideration before RMB fees. Original total stays in HKD. */
+  settlementCny?: number;
+  fxToCny?: number;
   id: string;
   accountId: string;
   positionId?: string; // Optional link to position for updates
@@ -141,6 +168,9 @@ export interface Trade {
 
 // Transfer types (资金转入转出)
 export interface Transfer {
+  inKind?: boolean;
+  fxToCny?: number;
+  fxSource?: string;
   id: string;
   fromAccountId: string;
   toAccountId: string;
@@ -153,6 +183,7 @@ export interface Transfer {
 export type CashAdjustmentCategory = 'dividend' | 'interest' | 'tax' | 'fee';
 
 export interface CashAdjustment {
+  fxToCny?: number;
   id: string;
   accountId: string;
   category: CashAdjustmentCategory;

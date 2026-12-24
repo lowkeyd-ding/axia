@@ -1,3 +1,5 @@
+import { quoteMeta } from '@/lib/priceApi';
+import { fetchSymbol } from '@/lib/externalPriceApi';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -27,11 +29,11 @@ type PriceResult = { symbol: string; error: string } | {
   price: number;
   change: number;
   changePercent: number;
-  prevClose: number;
-  open: number;
-  high: number;
-  low: number;
-  volume: number;
+  prevClose?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  volume?: number;
   timestamp: string;
   source: string;
   dataTier?: string;
@@ -259,7 +261,10 @@ export async function GET(request: NextRequest) {
       if (exchange === 'FUND_OF') return fetchOFFundNAV(symbol);
       if (exchange === 'FUND') return fetchFundNAV(symbol);
       if (exchange === 'FUND_OTC') return fetchOFFundNAV(symbol);
-      return { symbol, error: '暂不支持该标的类型' };
+      const quote = await fetchSymbol(symbol);
+      if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) return { symbol, error: '行情暂不可用' };
+      const meta = quoteMeta(quote);
+      return { ...quote, name: quote.name ?? symbol, dataTier: meta.tier, sourceLabel: meta.source };
     }))
   );
 

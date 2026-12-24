@@ -26,18 +26,3 @@ export function priceDataToObservation(input: PriceData, assetType: PriceSnapsho
     },
   });
 }
-
-export function priceSnapshotToObservation(snapshot: PriceSnapshot): PriceObservation {
-  return createPriceObservation({
-    id: snapshot.id,
-    symbol: snapshot.symbol,
-    assetType: snapshot.assetType,
-    price: snapshot.price,
-    currency: snapshot.currency as PriceObservation['currency'],
-    observedAt: snapshot.date,
-    fetchedAt: snapshot.createdAt,
-    source: snapshot.source,
-    kind: snapshot.dataTier === 'confirmed' ? 'closing' : snapshot.dataTier === 'estimate' ? 'intraday' : 'manual',
-    status: snapshot.dataTier === 'stale' ? 'stale' : 'valid',
-  });
-}

@@ -1,124 +1,83 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { User, Session } from '@supabase/supabase-js';
-import { createClient } from '@/lib/supabase/client';
-import { useAppStore } from '@/lib/store';
-import { advanceSyncMeta, syncToCloudForUser } from '@/lib/sync';
-import { serializeStoreState } from '@/lib/storeSerialization';
+import { openLedger, clearSyncTimer, useAppStore } from '@/lib/store';
 
-// 注：Vercel 在 /auth/* 路径下有项目级 redirect 循环，故改用 /signin、/signup 等前缀
-const AUTH_PATHS = new Set([
-  '/signin',
-  '/signup',
-  '/forgot-password',
-  '/reset-password',
-  '/auth-callback',
-  '/update-password',
-]);
+const AUTH_PATHS = new Set(['/signin', '/signup', '/forgot-password', '/reset-password']);
 
-/**
- * 受保护路径：需要登录后才能访问
- */
-function isProtectedPath(pathname: string): boolean {
-  if (pathname === '/') return false; // 首页允许未登录查看概览
-  if (AUTH_PATHS.has(pathname)) return false;
-  return true;
+export interface AppUser {
+  id: string;
+  email: string;
 }
 
-interface AuthContextType {
-  user: User | null;
-  session: Session | null;
-  isLoading: boolean;
-  signOut: () => Promise<void>;
+interface Session {
+  user: AppUser | null;
+  localOnly: boolean;
 }
 
-const AuthContext = createContext<AuthContextType>({
-  user: null,
-  session: null,
-  isLoading: true,
-  signOut: async () => {},
+const AuthContext = createContext<Session & { signOut: () => Promise<void> }>({
+  user: null, localOnly: false, signOut: async () => {},
 });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const resetAll = useAppStore((s) => s.resetAll);
+  const [error, setError] = useState('');
+  const [storageError, setStorageError] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
+  const authPage = AUTH_PATHS.has(pathname);
 
   useEffect(() => {
-    const supabase = createClient();
-
-    const getSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      setSession(session);
-      setUser(session?.user ?? null);
-      setIsLoading(false);
-    };
-
-    getSession();
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        setIsLoading(false);
+    const controller = new AbortController();
+    const onStorageError = () => setStorageError(true);
+    window.addEventListener('axia-storage-error', onStorageError);
+    async function start() {
+      const response = await fetch('/api/auth/session', { cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error();
+      const result: Session = await response.json();
+      if (controller.signal.aborted) return;
+      if (result.user || result.localOnly) {
+        await openLedger(result.localOnly, result.user?.id);
+        if (result.user && !result.localOnly) await useAppStore.getState().loadFromCloud();
       }
-    );
-
+      if (!controller.signal.aborted) setSession(result);
+    }
+    start().catch((reason) => {
+      if (!controller.signal.aborted) setError(reason.message?.startsWith('无法读取') ? reason.message : '暂时无法连接服务，请检查连接后重试。');
+    });
     return () => {
-      subscription.unsubscribe();
+      controller.abort();
+      window.removeEventListener('axia-storage-error', onStorageError);
     };
   }, []);
 
-  // 客户端鉴权：未登录访问受保护路径 → 跳登录
+  const ready = session && Boolean(session.user || session.localOnly);
   useEffect(() => {
-    if (isLoading) return;
-    if (!user && isProtectedPath(pathname)) {
-      const next = pathname !== '/' ? `?next=${encodeURIComponent(pathname)}` : '';
-      router.replace(`/signin${next}`);
-    }
-    if (user && AUTH_PATHS.has(pathname)) {
-      router.replace('/');
-    }
-  }, [isLoading, user, pathname, router]);
+    if (!session) return;
+    if (!ready && !authPage) router.replace('/signin?next=' + encodeURIComponent(pathname));
+    if (ready && authPage) router.replace('/');
+  }, [session, ready, pathname, authPage, router]);
 
-  // 加载中渲染占位，避免受保护页面一闪而过
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-zinc-50">
-        <div className="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-      </div>
-    );
+  async function signOut() {
+    const state = useAppStore.getState();
+    if (state._hasUnsyncedChanges && (state._syncStatus === 'conflict' || !(await state.forceSyncNow()))) {
+      window.alert('仍有未同步的记录，请先处理同步问题并备份。');
+      return;
+    }
+    const response = await fetch('/api/auth/signout', { method: 'POST' }).catch(() => null);
+    if (!response?.ok) return window.alert('退出失败，请重试。');
+    clearSyncTimer();
+    state.resetAll();
+    window.location.replace('/signin');
   }
 
-  const signOut = async () => {
-    const supabase = createClient();
-    const currentUser = user;
-
-    try {
-      if (currentUser?.id) {
-        const state = useAppStore.getState();
-        await syncToCloudForUser(
-          serializeStoreState(state),
-          currentUser.id,
-          advanceSyncMeta(state._cloudMeta)
-        );
-      }
-    } catch {
-      // 同步失败也不阻塞登出
-    }
-
-    await supabase.auth.signOut();
-    resetAll();
-    router.push('/signin');
-  };
+  if (error) return <main className="m-auto p-6 text-center">{error}<button className="primary ml-3" onClick={() => location.reload()}>重试</button></main>;
+  if (!session || ready === authPage) return <div role="status" className="m-auto p-8 text-zinc-500">正在打开账本…</div>;
 
   return (
-    <AuthContext.Provider value={{ user, session, isLoading, signOut }}>
+    <AuthContext.Provider value={{ ...session, signOut }}>
+      {storageError && <div role="alert" className="sticky top-0 z-50 bg-red-50 p-3 text-center text-red-800">浏览器保存失败，请勿刷新或关闭页面。请立即在账户页导出 JSON 备份。</div>}
       {children}
     </AuthContext.Provider>
   );

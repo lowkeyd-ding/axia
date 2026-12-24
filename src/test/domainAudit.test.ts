@@ -79,7 +79,7 @@ describe('domain audit risks', () => {
     expect(result.success).toBe(true);
     const state = useAppStore.getState();
     expect(state.accounts[0].balance).toBe(92792);
-    expect(state.positions[0]).toMatchObject({ quantity: 8, avgCost: 900 });
+    expect(state.positions[0]).toMatchObject({ quantity: 8, avgCost: 901 });
     expect(state.trades).toHaveLength(1);
   });
 });

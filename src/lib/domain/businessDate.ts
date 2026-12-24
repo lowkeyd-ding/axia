@@ -4,13 +4,15 @@ function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
 
+const shanghaiFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SHANGHAI_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 function getShanghaiParts(date: Date) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: SHANGHAI_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
+  const parts = shanghaiFormatter.formatToParts(date);
 
   const map = new Map(parts.map((part) => [part.type, part.value]));
   return {

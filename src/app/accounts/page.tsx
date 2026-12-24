@@ -1,14 +1,18 @@
 'use client';
 
 import { useState, useRef, useEffect, useMemo } from 'react';
+import { getBusinessDate, ledgerDate } from '@/lib/businessDate';
+import Link from 'next/link';
+import Icon from '@/components/Icon';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
-import type { Account } from '@/types';
+import { ACCOUNT_TYPE_LABELS, type Account, type Position } from '@/types';
 import * as XLSX from 'xlsx';
 import { convertExcelRows, type ExcelRow } from '@/lib/excelImport';
+import { useValuation } from '@/components/MarketHistory';
 import { useFxRates } from '@/lib/hooks/useFxRates';
 import { computeAccountPnLRaw, type PnLStats } from '@/lib/hooks/usePnLStats';
-import { convertToAccountCNY, getEffectiveCurrency, inferCurrencyFromSymbol } from '@/lib/fx';
+import { convertToAccountCNY, getPositionCurrency, rateOf, validRate } from '@/lib/fx';
 import { formatCurrency, formatDualCurrency, formatNativeAmount } from '@/utils/format';
 import type { FxRates } from '@/lib/fx';
 
@@ -23,16 +27,9 @@ const CURRENCIES = ['CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP'];
 
 const ACCOUNT_TYPE_COLORS: Record<Account['type'], string> = {
   bank: 'bg-blue-100 text-blue-600 border-blue-200',
-  securities: 'bg-purple-100 text-purple-600 border-purple-200',
-  fund: 'bg-green-100 text-green-600 border-green-200',
-  other: 'bg-yellow-100 text-yellow-600 border-yellow-200',
-};
-
-const ACCOUNT_TYPE_LABELS: Record<Account['type'], string> = {
-  bank: '银行',
-  securities: '证券',
-  fund: '基金',
-  other: '其他',
+  securities: 'bg-indigo-50 text-indigo-700 border-indigo-100',
+  fund: 'bg-blue-50 text-blue-700 border-blue-200',
+  other: 'bg-zinc-50 text-zinc-600 border-zinc-200',
 };
 
 interface FormData {
@@ -57,20 +54,25 @@ const initialFormData: FormData = {
 export default function AccountsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { accounts, positions, addAccount, updateAccount, deleteAccount, addTransfer, exportData, importData } = useAppStore();
+  const { accounts, positions, trades, snapshots, transfers, setTransfers, addAccount, updateAccount, deleteAccount, addTransfer, exportData, importData } = useAppStore();
   const { rates: fxRates } = useFxRates();
 
+  const ctx=useValuation();
   // Compute account P&L stats (pure function, no hooks inside map)
   const accountPnLMap = useMemo(() => {
     const result = new Map<string, PnLStats>();
     accounts.forEach((account) => {
-      result.set(account.id, computeAccountPnLRaw(account.id, positions, accounts, fxRates as FxRates));
+      result.set(account.id, computeAccountPnLRaw(account.id, positions, accounts, fxRates as FxRates, ctx.prices,ctx.trades,ctx));
     });
     return result;
-  }, [accounts, positions, fxRates]);
+  }, [accounts, positions, fxRates,ctx]);
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(() => searchParams.get('new') === '1');
-  const [isDataModalOpen, setIsDataModalOpen] = useState(false);
+  const [isDataModalOpen, setIsDataModalOpen] = useState(() => searchParams.get('data') === '1');
+  const closeData = () => {
+    setIsDataModalOpen(false);
+    if (searchParams.get('data') === '1') router.replace('/accounts');
+  };
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [formData, setFormData] = useState<FormData>(initialFormData);
   const [errors, setErrors] = useState<Partial<Record<keyof FormData, string>>>({});
@@ -87,7 +89,19 @@ export default function AccountsPage() {
   const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [manualRate,setManualRate]=useState('');
+  const [rateEdits,setRateEdits]=useState<Record<string,string>>({});
+  const transferId=transferData.type==='from_external'?transferData.toAccountId:transferData.fromAccountId;
+  const transferCode=accounts.find(a=>a.id===transferId)?.currency || 'CNY';
+  const suggested=rateOf(fxRates,transferCode);
+  const foreignTransfers=transfers.filter(t=>t.currency!=='CNY' && (t.fromAccountId==='external' || t.toAccountId==='external'));
   const handleTransfer = () => {
+    const fxToCny=manualRate?Number(manualRate):suggested;
+    if (transferData.type!=='between_accounts' && transferCode!=='CNY' && !validRate(fxToCny)) {
+      setTransferError('请输入该笔外币入账时的人民币汇率');
+      return;
+    }
+    const locked=transferCode==='CNY'?{}:{fxToCny,fxSource:manualRate?'手工核对':fxRates.sources?.[transferCode] || '当日估值'};
     const { type, fromAccountId, toAccountId, externalAccountName, amount } = transferData;
 
     if (!amount || parseFloat(amount) <= 0) {
@@ -131,7 +145,7 @@ export default function AccountsPage() {
       }
       const result = addTransfer({
         fromAccountId,
-        toAccountId: 'external',
+        toAccountId: 'external', ...locked,
         amount: parseFloat(amount),
         currency: accounts.find(a => a.id === fromAccountId)?.currency || 'CNY',
         note: externalAccountName || undefined,
@@ -158,7 +172,7 @@ export default function AccountsPage() {
         return;
       }
       const result = addTransfer({
-        fromAccountId: 'external',
+        fromAccountId: 'external', ...locked,
         toAccountId,
         amount: parseFloat(amount),
         currency: accounts.find(a => a.id === toAccountId)?.currency || 'CNY',
@@ -177,6 +191,7 @@ export default function AccountsPage() {
   };
 
   const resetTransferForm = () => {
+    setManualRate('');
     setTransferData({
       type: 'between_accounts',
       fromAccountId: '',
@@ -221,7 +236,7 @@ export default function AccountsPage() {
     const acctCcy = account.currency || 'CNY';
 
     return accountPositions.reduce((sum, p) => {
-      const posCcy = getEffectiveCurrency(p.currency, acctCcy);
+      const posCcy = getPositionCurrency(p.symbol, p.assetType, p.currency, acctCcy);
       return sum + convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', fxRates);
     }, 0);
   };
@@ -243,10 +258,10 @@ export default function AccountsPage() {
     return positions.filter((p) => p.accountId === accountId);
   };
 
-  const getPositionValueCNY = (position: { currency?: string; currentPrice: number; quantity: number; accountId: string }) => {
+  const getPositionValueCNY = (position: Position) => {
     const account = accounts.find((a) => a.id === position.accountId);
     const acctCcy = account?.currency || 'CNY';
-    const posCcy = getEffectiveCurrency(position.currency, acctCcy);
+    const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
     return convertToAccountCNY(position.currentPrice * position.quantity, posCcy, 'CNY', fxRates);
   };
 
@@ -254,10 +269,10 @@ export default function AccountsPage() {
     return position.currentPrice * position.quantity;
   };
 
-  const getPositionPnL = (position: { currency?: string; currentPrice: number; avgCost: number; quantity: number; accountId: string }) => {
+  const getPositionPnL = (position: Position) => {
     const account = accounts.find((a) => a.id === position.accountId);
     const acctCcy = account?.currency || 'CNY';
-    const posCcy = getEffectiveCurrency(position.currency, acctCcy);
+    const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
     const pnl = convertToAccountCNY((position.currentPrice - position.avgCost) * position.quantity, posCcy, 'CNY', fxRates);
     const pnlPercent = position.avgCost > 0 ? ((position.currentPrice - position.avgCost) / position.avgCost) * 100 : 0;
     return { pnl, pnlPercent };
@@ -281,7 +296,7 @@ export default function AccountsPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `axia-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `axia-backup-${getBusinessDate()}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -388,7 +403,7 @@ export default function AccountsPage() {
     }
 
     // 生成Excel文件
-    XLSX.writeFile(wb, `axia-backup-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `axia-backup-${getBusinessDate()}.xlsx`);
     setToast({ type: 'success', message: '数据已导出 (Excel格式)' });
   };
 
@@ -396,6 +411,10 @@ export default function AccountsPage() {
   const handleImport = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    event.target.value = '';
+    const current = useAppStore.getState();
+    if ((current.accounts.length || current.snapshots.length || current.targetAllocations.length) &&
+        !window.confirm('导入将替换整个账本。请确认已导出 JSON 备份。继续导入？')) return;
 
     const fileName = file.name.toLowerCase();
     const isExcel = fileName.endsWith('.xlsx') || fileName.endsWith('.xls');
@@ -434,6 +453,10 @@ export default function AccountsPage() {
             }
           });
 
+          if (!importedAccounts.length) {
+            setToast({ type: 'error', message: '未找到有效的账户工作表，原账本已保留' });
+            return;
+          }
           const converted = convertExcelRows({
             accounts: importedAccounts,
             positions: importedPositions,
@@ -454,7 +477,7 @@ export default function AccountsPage() {
 
           if (result.success) {
             setToast({ type: 'success', message: `已导入 ${importedAccounts.length} 个账户等数据` });
-            setIsDataModalOpen(false);
+            closeData();
           } else {
             setToast({ type: 'error', message: result.message });
           }
@@ -471,7 +494,7 @@ export default function AccountsPage() {
         const result = importData(content);
         if (result.success) {
           setToast({ type: 'success', message: result.message });
-          setIsDataModalOpen(false);
+          closeData();
         } else {
           setToast({ type: 'error', message: result.message });
         }
@@ -491,14 +514,27 @@ export default function AccountsPage() {
   const validateForm = (): boolean => {
     const newErrors: Partial<Record<keyof FormData, string>> = {};
     if (!formData.name.trim()) newErrors.name = '请输入账户名称';
-    if (!formData.institution.trim()) newErrors.institution = '请输入机构名称';
-    if (!formData.holder.trim()) newErrors.holder = '请输入持有人';
+    if (!Number.isFinite(Number(formData.balance)) || Number(formData.balance) < 0) newErrors.balance = '请输入非负余额';
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
   const handleSubmit = () => {
     if (!validateForm()) return;
+    const original = accounts.find(a=>a.id===editingAccountId);
+    const delta = Math.round((Number(formData.balance)-(original?.balance || 0))*100)/100;
+    const track = !!snapshots.length && !!delta;
+    const rate = rateOf(fxRates,formData.currency);
+    if (original && original.currency!==formData.currency && (snapshots.length || positions.some(p=>p.accountId===original.id) || transfers.some(t=>t.fromAccountId===original.id || t.toAccountId===original.id) || trades.some(t=>t.accountId===original.id))) {
+      setErrors({balance:'已有历史记录，请新建其他币种账户，避免改写历史金额'});
+      return;
+    }
+    if (track && !validRate(rate)) {
+      setErrors({balance:'暂缺外币汇率，可保留原余额并通过资金转账填写实际汇率'});
+      return;
+    }
+    const change = track ? {balance:original?.balance ?? 0} : {balance:Number(formData.balance)};
+    let target=editingAccountId;
 
     if (editingAccountId) {
       updateAccount(editingAccountId, {
@@ -507,23 +543,30 @@ export default function AccountsPage() {
         institution: formData.institution.trim(),
         currency: formData.currency,
         holder: formData.holder.trim(),
-        balance: parseFloat(formData.balance) || 0,
+        ...change,
       });
       setEditingAccountId(null);
     } else {
-      addAccount({
+      const created=addAccount({
         name: formData.name.trim(),
         type: formData.type,
         institution: formData.institution.trim(),
         currency: formData.currency,
         holder: formData.holder.trim(),
-        balance: parseFloat(formData.balance) || 0,
+        ...change,
       });
+      target=created.data?.id ?? null;
     }
-
-    setFormData(initialFormData);
-    setErrors({});
-    setIsModalOpen(false);
+    if (track && target) {
+      const result = addTransfer({fromAccountId:delta>0?'external':target,toAccountId:delta>0?target:'external',
+        amount:Math.abs(delta),currency:formData.currency,fxToCny:rate,fxSource:fxRates.sources?.[formData.currency],note:'账户余额变动'});
+      if (!result.success) {
+        setErrors({balance:result.error || '余额调整失败'});
+        return;
+      }
+    }
+    setToast({type:'success', message: editingAccountId ? '账户已更新' : '账户已添加'});
+    handleClose();
   };
 
   const handleClose = () => {
@@ -536,15 +579,11 @@ export default function AccountsPage() {
     }
   };
 
-  const totalValueCNY = accounts.reduce((sum, acc) => sum + getAccountValue(acc.id), 0);
-  const totalNativeValue = accounts.reduce((sum, acc) => {
-    const accountValueNative = acc.balance + getAccountPositions(acc.id).reduce((posSum, p) => posSum + p.currentPrice * p.quantity, 0);
-    return sum + accountValueNative;
-  }, 0);
+  const totalValueCNY = accounts.reduce((sum, acc) => sum + getAccountValue(acc.id) + getAccountBalanceCNY(acc.id), 0);
 
   return (
-    <div className="flex flex-col min-h-screen bg-[radial-gradient(circle_at_top,rgba(59,130,246,0.06),transparent_24%),linear-gradient(to_bottom,#fafafa,#f8fafc)] text-zinc-900">
-      <header className="border-b border-white/60 bg-white/75 backdrop-blur-xl shadow-[0_1px_0_rgba(255,255,255,0.6),0_8px_30px_rgba(24,24,27,0.04)]">
+    <div className="ledger-page">
+      <header>
         <div className="max-w-4xl mx-auto px-4 py-5">
           <div className="flex items-center justify-between gap-4">
             <div>
@@ -552,12 +591,12 @@ export default function AccountsPage() {
               {accounts.length > 0 && (
                 <p className="mt-1 text-sm text-zinc-500">
                   共 {accounts.length} 个账户，资产总览{' '}
-                  <span className="text-blue-600 font-medium">{formatDualCurrency(totalNativeValue, 'CNY', totalValueCNY)}</span>
+                  <span className="text-blue-600 font-medium">{formatCurrency(totalValueCNY)}</span>
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-3 shrink-0">
-              <button
+            <div className="flex items-center gap-3">
+              {accounts.length > 0 && <button
                 onClick={() => setIsTransferModalOpen(true)}
                 className="flex items-center gap-2 px-3 py-1.5 text-sm text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors"
                 title="资金转账"
@@ -566,7 +605,7 @@ export default function AccountsPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
                 </svg>
                 转账
-              </button>
+              </button>}
               <button
                 onClick={() => setIsDataModalOpen(true)}
                 className="flex items-center gap-2 px-3 py-1.5 text-sm text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors"
@@ -576,6 +615,7 @@ export default function AccountsPage() {
                 </svg>
                 数据管理
               </button>
+              <button className="primary" onClick={() => setIsModalOpen(true)}>＋ 添加账户</button>
             </div>
           </div>
         </div>
@@ -583,8 +623,8 @@ export default function AccountsPage() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-3 rounded-lg shadow-xl ${
-          toast.type === 'success' ? 'bg-green-500 text-white' : 'bg-red-500 text-white'
+        <div className={`fixed top-20 left-1/2 -translate-x-1/2 z-[60] px-4 py-3 rounded-lg shadow-xl ${
+          toast.type === 'success' ? 'bg-blue-500 text-white' : 'bg-red-500 text-white'
         }`}>
           <div className="flex items-center gap-2">
             {toast.type === 'success' ? (
@@ -602,6 +642,21 @@ export default function AccountsPage() {
       )}
 
       <main className="flex-1 max-w-4xl mx-auto w-full px-4 py-6">
+        {!!foreignTransfers.length && <details className="mb-4 rounded-2xl border border-blue-100 bg-white p-4 text-sm">
+          <summary className="cursor-pointer font-medium text-blue-700">外币出入金汇率 · {foreignTransfers.filter(t=>!validRate(t.fxToCny)).length} 笔待核对</summary>
+          <p className="mt-2 text-xs text-zinc-500">按发生日填写 1 单位外币折合人民币。修改只影响收益计算，保留原币账户余额。</p>
+          {foreignTransfers.map(t=><div key={t.id} className="mt-3 flex flex-wrap items-center gap-3 border-t border-zinc-100 pt-3">
+            <span className="grow">{ledgerDate(t.createdAt)} · {t.fromAccountId==='external'?'投入':'转出'} {formatNativeAmount(t.amount,t.currency)}<br/><small>{t.fxSource || '未锁定'} {t.fxToCny}</small></span>
+            <input className="w-28 rounded-lg border border-zinc-300 p-2" type="number" step="any" min="0" placeholder="实际汇率" aria-label="实际汇率" value={rateEdits[t.id] ?? ''} onChange={e=>setRateEdits({...rateEdits,[t.id]:e.target.value})}/>
+            <button className="text-blue-700 disabled:opacity-40" disabled={!validRate(Number(rateEdits[t.id]))} onClick={()=>{
+              const rate=Number(rateEdits[t.id]);
+              if (!validRate(rate)) return;
+              setTransfers(transfers.map(row=>row.id===t.id?{...row,fxToCny:rate,fxSource:'手工核对'}:row));
+              setRateEdits({...rateEdits,[t.id]:''});
+              setToast({type:'success',message:'已更新该笔汇率'});
+            }}>保存汇率</button>
+          </div>)}
+        </details>}
         {accounts.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <div className="w-16 h-16 mb-4 rounded-full bg-zinc-100 flex items-center justify-center">
@@ -620,7 +675,8 @@ export default function AccountsPage() {
               </svg>
             </div>
             <h2 className="text-lg font-medium text-zinc-700 mb-1">暂无账户</h2>
-            <p className="text-sm text-zinc-500 mb-6">点击右下角按钮添加您的第一个账户</p>
+            <p className="text-sm text-zinc-500 mb-6">添加银行、证券或基金账户，分别记录现金和持仓。</p>
+            <button className="primary" onClick={() => setIsModalOpen(true)}>添加第一个账户</button>
           </div>
         ) : (
           <div className="grid gap-4">
@@ -629,9 +685,8 @@ export default function AccountsPage() {
               const balanceCNY = getAccountBalanceCNY(account.id);
               const balanceNative = getAccountBalanceNative(account.id);
               // 持仓按账户原币种计算
-              const valueNative = getAccountPositions(account.id).reduce(
-                (sum, p) => sum + getPositionValueNative(p), 0
-              );
+              const valueNative = positions.filter(p=>p.accountId===account.id).reduce((n,p)=>n+convertToAccountCNY(
+                p.quantity*p.currentPrice,getPositionCurrency(p.symbol,p.assetType,p.currency,account.currency),account.currency,fxRates),0);
               const typeColor = ACCOUNT_TYPE_COLORS[account.type];
               const typeLabel = ACCOUNT_TYPE_LABELS[account.type];
               // 总资产 = 持仓市值折CNY + 余额折CNY
@@ -643,12 +698,14 @@ export default function AccountsPage() {
               return (
                 <div
                   key={account.id}
-                  className="bg-white/85 backdrop-blur border border-white/60 rounded-2xl overflow-hidden shadow-[0_10px_30px_rgba(24,24,27,0.05)] hover:shadow-[0_16px_40px_rgba(24,24,27,0.08)] transition-all"
+                  className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-sm hover:border-blue-200 transition-colors"
                 >
                   {/* Clickable header */}
-                  <button
-                    onClick={() => toggleAccount(account.id)}
-                    className="w-full p-4 flex items-center justify-between text-left"
+                  <div
+                    className="w-full p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 justify-between"
+                  >
+                    <button aria-expanded={isExpanded} onClick={() => toggleAccount(account.id)}
+                    className="min-w-0 flex-1 text-left"
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-3 mb-2">
@@ -716,20 +773,21 @@ export default function AccountsPage() {
                         </span>
                       </div>
                     </div>
-                    <div className="w-full max-w-[520px] flex items-center justify-end gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-sm">
-                      <div className="min-w-0 flex-1 flex flex-col items-end text-right">
-                        <p className="w-full truncate text-lg font-semibold text-zinc-900">
+                    </button>
+                    <div className="w-full sm:w-1/2 max-w-[520px] flex items-center justify-end gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-sm">
+                      <div className="min-w-0 flex-1 flex flex-col items-end text-right max-sm:items-start max-sm:text-left">
+                        <p className="w-full break-all text-lg font-semibold text-zinc-900">
                           {formatNativeAmount(totalAssetsNative, account.currency)}
                         </p>
                         <p className="w-full truncate mt-0.5 text-[11px] text-zinc-400">
-                          折算人民币：{formatCurrency(totalAssets, 'CNY')}
+                          {account.currency !== 'CNY' && `折算人民币 ${formatCurrency(totalAssets)}`}
                         </p>
-                        <div className="w-full flex items-center justify-end gap-2 text-xs text-zinc-500 whitespace-nowrap">
+                        <div className="w-full flex flex-wrap items-center sm:justify-end gap-2 text-xs text-zinc-500">
                           <span>持仓 {formatNativeAmount(valueNative, account.currency)}</span>
                           <span className="text-zinc-300">|</span>
                           <span>余额 {formatNativeAmount(balanceNative, account.currency)}</span>
                         </div>
-                        <div className="mt-1 flex items-center justify-end gap-3 text-xs">
+                        <div className="mt-1 flex flex-wrap items-center justify-end gap-3 text-xs">
                           {(() => {
                             const pnl = accountPnLMap.get(account.id);
                             if (!pnl || (pnl.daily.change === 0 && pnl.monthly.change === 0 && pnl.yearly.change === 0)) return null;
@@ -753,7 +811,7 @@ export default function AccountsPage() {
                           })()}
                         </div>
                       </div>
-                      {/* Expand indicator */}
+                      <button aria-label="查看账户持仓" aria-expanded={isExpanded} onClick={() => toggleAccount(account.id)}>
                       <svg
                         className={`w-5 h-5 text-zinc-400 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
                         fill="none"
@@ -762,6 +820,7 @@ export default function AccountsPage() {
                       >
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                       </svg>
+                      </button>
                       {/* Edit button */}
                       <button
                         onClick={(e) => {
@@ -798,7 +857,7 @@ export default function AccountsPage() {
                         </svg>
                       </button>
                     </div>
-                  </button>
+                  </div>
 
                   {/* Expanded positions list */}
                   {isExpanded && (
@@ -809,7 +868,7 @@ export default function AccountsPage() {
                             const positionValueCNY = getPositionValueCNY(position);
                             const { pnl, pnlPercent } = getPositionPnL(position);
                             const pnlColor = pnl >= 0 ? 'text-red-500' : 'text-green-600';
-                            const positionCurrency = position.currency || inferCurrencyFromSymbol(position.symbol);
+                            const positionCurrency = getPositionCurrency(position.symbol, position.assetType, position.currency, account.currency);
 
                             return (
                               <div key={position.id} className="px-4 py-3 flex items-center justify-between">
@@ -847,22 +906,12 @@ export default function AccountsPage() {
         )}
       </main>
 
-      <button
-        onClick={() => setIsModalOpen(true)}
-        className="fixed bottom-6 right-6 w-14 h-14 bg-blue-500 hover:bg-blue-400 text-white rounded-full shadow-lg shadow-blue-500/25 flex items-center justify-center transition-all hover:scale-105 active:scale-95"
-        aria-label="添加账户"
-      >
-        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
-        </svg>
-      </button>
-
       {isModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
           onClick={(e) => e.target === e.currentTarget && handleClose()}
         >
-          <div className="w-full max-w-md bg-white border border-zinc-200 rounded-2xl shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200">
               <h2 className="text-lg font-semibold text-zinc-900">{editingAccountId ? '编辑账户' : '添加账户'}</h2>
               <button
@@ -920,7 +969,7 @@ export default function AccountsPage() {
 
               <div>
                 <label className="block text-sm font-medium text-zinc-700 mb-1.5">
-                  机构 <span className="text-red-500">*</span>
+                  机构（可选）
                 </label>
                 <input
                   type="text"
@@ -955,7 +1004,7 @@ export default function AccountsPage() {
 
               <div>
                 <label className="block text-sm font-medium text-zinc-700 mb-1.5">
-                  持有人 <span className="text-red-500">*</span>
+                  持有人（可选）
                 </label>
                 <input
                   type="text"
@@ -973,7 +1022,7 @@ export default function AccountsPage() {
 
               <div>
                 <label className="block text-sm font-medium text-zinc-700 mb-1.5">
-                  初始余额
+                  {editingAccountId ? "可用余额" : "初始余额"}
                 </label>
                 <input
                   type="number"
@@ -984,7 +1033,8 @@ export default function AccountsPage() {
                   placeholder="0.00"
                   className="w-full px-3.5 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                 />
-                <p className="mt-1 text-xs text-zinc-500">账户的初始可用资金余额</p>
+                {errors.balance && <p className="text-sm text-red-600">{errors.balance}</p>}
+                <p className="mt-1 text-xs text-zinc-500">{snapshots.length?'余额差额将记为外部出入金。分红、费用请在交易页单独记录。':'仅填可用现金，已有持仓可单独添加。'}</p>
               </div>
             </div>
 
@@ -1010,13 +1060,13 @@ export default function AccountsPage() {
       {isDataModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
-          onClick={(e) => e.target === e.currentTarget && setIsDataModalOpen(false)}
+          onClick={(e) => e.target === e.currentTarget && closeData()}
         >
-          <div className="w-full max-w-md bg-white border border-zinc-200 rounded-2xl shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200">
               <h2 className="text-lg font-semibold text-zinc-900">数据管理</h2>
               <button
-                onClick={() => setIsDataModalOpen(false)}
+                onClick={() => closeData()}
                 className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1026,15 +1076,24 @@ export default function AccountsPage() {
             </div>
 
             <div className="p-5 space-y-4">
+              <Link href="/snapshots" className="flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50/50 p-4 text-blue-800 hover:bg-blue-50">
+                <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-blue-100"><Icon name="snapshot" size={20}/></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-zinc-900">资产快照</span>
+                  <span className="mt-0.5 block text-xs leading-5 text-zinc-500">保存某天的资产和汇率，对比不同时期的变化</span>
+                </span>
+                <Icon name="right" size={16}/>
+              </Link>
+
               <p className="text-sm text-zinc-500">
-                将当前数据导出为 Excel 或 JSON 格式，或从备份文件导入数据。
+                完整备份请选择 JSON。Excel 仅包含主要表格，不含目标配置、收益费用等明细。
               </p>
 
               {/* Export Section */}
               <div className="p-4 bg-zinc-50 rounded-xl border border-zinc-200">
                 <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-lg bg-green-100 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                     </svg>
                   </div>
@@ -1046,7 +1105,7 @@ export default function AccountsPage() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => handleExport('excel')}
-                    className="flex-1 px-4 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                    className="flex-1 px-4 py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2"
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -1068,8 +1127,8 @@ export default function AccountsPage() {
               {/* Import Section */}
               <div className="p-4 bg-zinc-50 rounded-xl border border-zinc-200">
                 <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-lg bg-green-100 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
                     </svg>
                   </div>
@@ -1110,7 +1169,7 @@ export default function AccountsPage() {
 
             <div className="px-5 py-4 border-t border-zinc-200">
               <button
-                onClick={() => setIsDataModalOpen(false)}
+                onClick={() => closeData()}
                 className="w-full px-4 py-2.5 border border-zinc-300 rounded-lg text-zinc-700 hover:bg-zinc-50 transition-colors"
               >
                 关闭
@@ -1126,7 +1185,7 @@ export default function AccountsPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
           onClick={(e) => e.target === e.currentTarget && setIsTransferModalOpen(false)}
         >
-          <div className="w-full max-w-md bg-white border border-zinc-200 rounded-2xl shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200">
               <h2 className="text-lg font-semibold text-zinc-900">资金转账</h2>
               <button
@@ -1149,7 +1208,7 @@ export default function AccountsPage() {
               {/* Transfer Type Tabs */}
               <div className="flex rounded-lg bg-zinc-100 p-1">
                 <button
-                  onClick={() => setTransferData({ ...transferData, type: 'between_accounts' })}
+                  onClick={() => {setManualRate(''); setTransferData({ ...transferData, type: 'between_accounts' })}}
                   className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     transferData.type === 'between_accounts'
                       ? 'bg-white text-blue-600 shadow-sm'
@@ -1159,7 +1218,7 @@ export default function AccountsPage() {
                   账户转账
                 </button>
                 <button
-                  onClick={() => setTransferData({ ...transferData, type: 'from_external' })}
+                  onClick={() => {setManualRate(''); setTransferData({ ...transferData, type: 'from_external' })}}
                   className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     transferData.type === 'from_external'
                       ? 'bg-white text-blue-600 shadow-sm'
@@ -1169,7 +1228,7 @@ export default function AccountsPage() {
                   资金投入
                 </button>
                 <button
-                  onClick={() => setTransferData({ ...transferData, type: 'to_external' })}
+                  onClick={() => {setManualRate(''); setTransferData({ ...transferData, type: 'to_external' })}}
                   className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     transferData.type === 'to_external'
                       ? 'bg-white text-blue-600 shadow-sm'
@@ -1187,7 +1246,7 @@ export default function AccountsPage() {
                     <label className="block text-sm font-medium text-zinc-700 mb-1.5">转出账户</label>
                     <select
                       value={transferData.fromAccountId}
-                      onChange={(e) => setTransferData({ ...transferData, fromAccountId: e.target.value })}
+                      onChange={(e) => {setManualRate('');setTransferData({ ...transferData, fromAccountId: e.target.value })}}
                       className="w-full px-3 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     >
                       <option value="">请选择转出账户</option>
@@ -1203,7 +1262,7 @@ export default function AccountsPage() {
                     <label className="block text-sm font-medium text-zinc-700 mb-1.5">转入账户</label>
                     <select
                       value={transferData.toAccountId}
-                      onChange={(e) => setTransferData({ ...transferData, toAccountId: e.target.value })}
+                      onChange={(e) => {setManualRate('');setTransferData({ ...transferData, toAccountId: e.target.value })}}
                       className="w-full px-3 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     >
                       <option value="">请选择转入账户</option>
@@ -1248,7 +1307,7 @@ export default function AccountsPage() {
                     <label className="block text-sm font-medium text-zinc-700 mb-1.5">投入至账户</label>
                     <select
                       value={transferData.toAccountId}
-                      onChange={(e) => setTransferData({ ...transferData, toAccountId: e.target.value })}
+                      onChange={(e) => {setManualRate('');setTransferData({ ...transferData, toAccountId: e.target.value })}}
                       className="w-full px-3 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     >
                       <option value="">请选择账户</option>
@@ -1282,7 +1341,7 @@ export default function AccountsPage() {
                     <label className="block text-sm font-medium text-zinc-700 mb-1.5">转出账户</label>
                     <select
                       value={transferData.fromAccountId}
-                      onChange={(e) => setTransferData({ ...transferData, fromAccountId: e.target.value })}
+                      onChange={(e) => {setManualRate('');setTransferData({ ...transferData, fromAccountId: e.target.value })}}
                       className="w-full px-3 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     >
                       <option value="">请选择账户</option>
@@ -1320,6 +1379,12 @@ export default function AccountsPage() {
                 </>
               )}
 
+              {transferData.type!=='between_accounts' && transferCode!=='CNY' && <label className="block rounded-xl bg-blue-50 p-3 text-sm">
+                每 1 {transferCode} 折合人民币
+                <input type="number" step="any" min="0" value={manualRate} onChange={e=>setManualRate(e.target.value)}
+                  placeholder={validRate(suggested)?String(suggested):'请填写实际汇率'} className="my-2 block w-full rounded-lg border bg-white p-2"/>
+                <span className="text-xs text-zinc-600">{manualRate?'手工核对':fxRates.sources?.[transferCode] || '暂缺报价'} · 确认后锁定 {formatCurrency(Number(transferData.amount)*(manualRate?Number(manualRate):suggested))}</span>
+              </label>}
               <div>
                 <label className="block text-sm font-medium text-zinc-700 mb-1.5">备注（可选）</label>
                 <input

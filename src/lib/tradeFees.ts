@@ -44,9 +44,9 @@ export function tradeNotional(trade: Pick<Trade, 'quantity' | 'price' | 'total'>
 
 /** Buy: cash out = notional + fees; Sell: cash in = notional - fees */
 export function tradeCashWithFees(
-  trade: Pick<Trade, 'type' | 'quantity' | 'price' | 'total' | 'fees'>
+  trade: Pick<Trade, 'type' | 'quantity' | 'price' | 'total' | 'fees' | 'settlementCny'>
 ): number {
-  const notional = tradeNotional(trade);
+  const notional = trade.settlementCny ?? tradeNotional(trade);
   const fees = hasFeeField(trade) && Number.isFinite(trade.fees) ? Number(trade.fees) : 0;
   if (trade.type === 'buy') return notional + fees;
   return notional - fees;
@@ -75,7 +75,7 @@ export function sumRecordedFees(trades: Array<Pick<Trade, 'fees'>>): {
 
 /**
  * Floating P&L on cost basis: market - cost.
- * Fees are NOT embedded in avgCost unless the app already rolled them into avgCost at trade time.
+ * New buys include purchase fees in avgCost. Do not subtract them again.
  * We only report recorded fees separately; do not invent tax lines.
  */
 export function positionFeeSummary(
@@ -86,4 +86,14 @@ export function positionFeeSummary(
     (t) => t.symbol === position.symbol && t.accountId === position.accountId
   );
   return sumRecordedFees(related);
+}
+
+// Cost and price use instrument currency. Southbound fees are settled in CNY.
+export function purchaseCost(t: Pick<Trade,'quantity'|'total'|'fees'|'settlementCny'>) {
+  const fees=(t.fees || 0)*(t.settlementCny ? t.total/t.settlementCny : 1);
+  return (t.total+fees)/t.quantity;
+}
+export function lotCostPrice(lot: import('@/types').Lot,trades:Trade[]) {
+  const trade=lot.sourceTradeId?trades.find(t=>t.id===lot.sourceTradeId):undefined;
+  return lot.unitCost ?? (trade ? purchaseCost(trade) : lot.price);
 }

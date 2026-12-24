@@ -2,8 +2,7 @@ import type { Account, Position, Snapshot, Transfer } from '@/types';
 import type { FxRates } from '@/lib/fx';
 import type { PnLStats } from '@/lib/hooks/usePnLStats';
 import type { DataQuality } from '@/lib/domain/performance';
-import { countMissingMonthEndSnapshots } from '@/lib/monthEndSnapshots';
-import { getBusinessDate } from '@/lib/businessDate';
+import { unrecordedMonthEnds } from '@/lib/monthEndSnapshots';
 
 export interface DashboardHealth {
   syncStatus: 'healthy' | 'dirty' | 'conflict' | 'error';
@@ -39,29 +38,10 @@ export function buildDashboardSummary(input: {
   dataQuality?: DataQuality;
   fxRates: FxRates;
 }): DashboardSummary {
-  const missingMonthEndSnapshots = countMissingMonthEndSnapshots(
-    {
-      date: getBusinessDate(),
-      accounts: input.accounts,
-      positions: input.positions,
-      trades: [],
-      transfers: input.transfers,
-      fxRates: input.fxRates,
-      priceSnapshots: [],
-    },
-    input.positions.reduce((start, position) => {
-      const candidate = position.buyDate ? position.buyDate.slice(0, 10) : position.createdAt.slice(0, 10);
-      return candidate < start ? candidate : start;
-    }, getBusinessDate()),
-    new Set(input.snapshots.map((snapshot) => snapshot.date))
-  );
-
+  const missingMonthEndSnapshots = unrecordedMonthEnds(input.positions, input.snapshots).length;
   const actions: DashboardAction[] = [];
   if (input.syncStatus === 'conflict') {
-    actions.push({ id: 'sync-conflict', label: '处理同步冲突', href: '/snapshots', priority: 'high' });
-  }
-  if (missingMonthEndSnapshots > 0) {
-    actions.push({ id: 'fix-snapshots', label: '补齐月末快照', href: '/snapshots', priority: 'high' });
+    actions.push({ id: 'sync-conflict', label: '处理同步冲突', href: '/', priority: 'high' });
   }
   if (!input.accounts.length || !input.positions.length) {
     actions.push({ id: 'add-data', label: '记录交易', href: '/trades?new=1', priority: 'high' });

@@ -2,11 +2,9 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/client';
 import AuthCard, { FormError, inputClass, buttonClass } from '@/components/AuthCard';
 
 export default function ForgotPasswordPage() {
-  const supabase = createClient();
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -23,18 +21,21 @@ export default function ForgotPasswordPage() {
     }
 
     setLoading(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-
-    if (error) {
-      setError(error.message);
+    try {
+      const response = await fetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim() }),
+      });
+      const result = await response.json() as { error?: string; developmentResetUrl?: string };
+      if (!response.ok) setError(result.error || '发送失败');
+      else if (result.developmentResetUrl) setInfo(`开发环境重置链接：${result.developmentResetUrl}`);
+      else setInfo('如果该邮箱已注册，重置链接将发送到邮箱，请同时检查垃圾邮件。');
+    } catch {
+      setError('无法连接密码重置服务');
+    } finally {
       setLoading(false);
-      return;
     }
-
-    setInfo('重置链接已发送，请查收邮箱（包括垃圾邮件）。');
-    setLoading(false);
   };
 
   return (

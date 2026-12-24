@@ -1,23 +1,20 @@
 'use client';
 
+import { formatBusinessDateTime } from '@/lib/businessDate';
+
 import { useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAppStore } from '@/lib/store';
-import { getPrice } from '@/lib/priceApi';
-import { ASSET_TYPE_CONFIG, type Account, type AssetType } from '@/types';
-import { formatDualCurrency, formatPercent } from '@/utils/format';
-import { positionFeeSummary } from '@/lib/tradeFees';
-
-const ACCOUNT_TYPE_LABELS: Record<Account['type'], string> = {
-  bank: '银行',
-  securities: '证券',
-  fund: '基金',
-  other: '其他',
-};
+import { getPositionCurrency } from '@/lib/fx';
+import { getPrice, quoteMeta } from '@/lib/priceApi';
+import { ACCOUNT_TYPE_LABELS, ASSET_TYPE_CONFIG, isBankProduct, type AssetType } from '@/types';
+import { formatDualCurrency, formatNumber, formatPercent } from '@/utils/format';
+import { lotCostPrice, positionFeeSummary } from '@/lib/tradeFees';
 
 export default function PositionDetailClient() {
   const params = useParams();
+  const router = useRouter();
   const positionId = params.id as string;
   const { positions, accounts, trades, lots, updatePosition, deletePosition } = useAppStore();
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -39,9 +36,12 @@ export default function PositionDetailClient() {
 
     setIsRefreshing(true);
     try {
-      const result = await getPrice(position.symbol);
+      const result = await getPrice(position.symbol, position.assetType);
       if (result) {
-        updatePosition(positionId, { currentPrice: result.price });
+        updatePosition(positionId, { currentPrice: result.price,quote:quoteMeta(result) });
+        if (result.dataTier === 'cached') window.alert(result.sourceLabel || '已使用缓存价格');
+      } else {
+        window.alert('行情暂不可用，已保留原价。');
       }
     } finally {
       setIsRefreshing(false);
@@ -50,7 +50,9 @@ export default function PositionDetailClient() {
 
   const handleDelete = () => {
     if (confirm('确定要删除这条持仓吗？')) {
-      deletePosition(positionId);
+      const result = deletePosition(positionId);
+      if (result.success) router.replace('/positions');
+      else window.alert(result.error || '删除失败');
     }
   };
 
@@ -62,35 +64,16 @@ export default function PositionDetailClient() {
     });
   };
 
-  // Format price for display - funds need 4 decimal places
-  const formatPrice = (value: number, assetType: AssetType) => {
-    const decimals = assetType === 'fund' ? 4 : 2;
-    return value.toLocaleString('zh-CN', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
-  };
-
-  const formatNumber = (value: number, decimals = 2) => {
-    return value.toLocaleString('zh-CN', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
-  };
-
-  const isBankProduct = (type: AssetType) =>
-    type === 'bank_wealth_management' || type === 'bank_cash';
-
   const getPriceSourceLabel = (type: AssetType) => {
     if (type === 'fund') return '基金净值';
-    if (type === 'stock') return '实时行情';
+    if (type === 'stock') return '股票价格';
     return '手动更新';
   };
 
   if (!position) {
     return (
       <div className="flex flex-col min-h-screen bg-zinc-50 text-zinc-900">
-        <header className="sticky top-0 z-10 bg-white/80 backdrop-blur-md border-b border-zinc-200 shadow-sm">
+        <header className="bg-white/80 backdrop-blur-md border-b border-zinc-200 shadow-sm">
           <div className="max-w-4xl mx-auto px-4 py-5">
             <Link
               href="/positions"
@@ -133,7 +116,8 @@ export default function PositionDetailClient() {
     );
   }
 
-  const currency = account?.currency ?? 'CNY';
+  const accountCurrency = account?.currency ?? 'CNY';
+  const currency = getPositionCurrency(position.symbol,position.assetType,position.currency,accountCurrency);
   const currentValue = position.currentPrice * position.quantity;
   const costBasis = position.avgCost * position.quantity;
   const pnlAmount = currentValue - costBasis;
@@ -147,7 +131,7 @@ export default function PositionDetailClient() {
 
   return (
     <div className="flex flex-col min-h-screen bg-zinc-50 text-zinc-900">
-      <header className="sticky top-0 z-10 bg-white/80 backdrop-blur-md border-b border-zinc-200 shadow-sm">
+      <header className="bg-white/80 backdrop-blur-md border-b border-zinc-200 shadow-sm">
         <div className="max-w-4xl mx-auto px-4 py-5">
           <Link
             href="/positions"
@@ -172,7 +156,7 @@ export default function PositionDetailClient() {
                   {assetConfig.label}
                 </span>
                 <span className="text-xs text-zinc-500">
-                  {getPriceSourceLabel(position.assetType)}
+                  {position.quote ? position.quote.source+" · "+(Number.isFinite(Date.parse(position.quote.timestamp)) ? formatBusinessDateTime(position.quote.timestamp) : position.quote.timestamp) : getPriceSourceLabel(position.assetType)}
                 </span>
               </div>
             </div>
@@ -276,7 +260,7 @@ export default function PositionDetailClient() {
                   {isBank ? '购买净值' : '成本价'}
                 </span>
                 <span className="text-lg font-medium text-zinc-900">
-                  {position.assetType === 'fund' ? formatPrice(position.avgCost, position.assetType) : formatDualCurrency(position.avgCost, currency)}
+                  {position.assetType === 'fund' ? formatNumber(position.avgCost, 4) : formatDualCurrency(position.avgCost, currency)}
                 </span>
               </div>
             </div>
@@ -286,7 +270,7 @@ export default function PositionDetailClient() {
                   {isBank ? '当前净值' : '现价'}
                 </span>
                 <span className="text-lg font-medium text-zinc-900">
-                  {position.assetType === 'fund' ? formatPrice(position.currentPrice, position.assetType) : formatDualCurrency(position.currentPrice, currency)}
+                  {position.assetType === 'fund' ? formatNumber(position.currentPrice, 4) : formatDualCurrency(position.currentPrice, currency)}
                 </span>
               </div>
               <div className="py-2 border-b border-zinc-100">
@@ -316,13 +300,13 @@ export default function PositionDetailClient() {
                 <div className="mt-2 flex items-center justify-between gap-4">
                   <span className="text-zinc-500">已记录费用</span>
                   <span className="text-right text-zinc-700">
-                    {feeSummary.hasAnyRecorded ? formatDualCurrency(feeSummary.total, currency) : '未记录'}
+                    {feeSummary.hasAnyRecorded ? formatDualCurrency(feeSummary.total, accountCurrency) : '未记录'}
                     {feeSummary.unrecordedCount > 0 ? `（${feeSummary.unrecordedCount} 笔未填写）` : ''}
                   </span>
                 </div>
                 <div className="mt-2 flex items-start justify-between gap-4">
                   <span className="text-zinc-500">当前浮盈亏</span>
-                  <span className="max-w-xs text-right text-zinc-700">按持仓平均成本计算；已记录费用单独展示，不自动计入浮盈亏。</span>
+                  <span className="max-w-xs text-right text-zinc-700">市值减去持仓成本。买入手续费计入成本，卖出手续费从卖出收入扣除。</span>
                 </div>
               </div>
             )}
@@ -347,14 +331,14 @@ export default function PositionDetailClient() {
                         {isBuy ? '买入' : '卖出'}
                       </span>
                       <span className="text-sm text-zinc-600">
-                        {trade.quantity} @ {position.assetType === 'fund' ? formatPrice(trade.price, position.assetType) : formatDualCurrency(trade.price, currency)}
+                        {trade.quantity} @ {position.assetType === 'fund' ? formatNumber(trade.price, 4) : formatDualCurrency(trade.price, currency)}
                       </span>
                     </div>
                     <div className="text-right">
                       <span className={`text-sm font-medium ${
-                        isBuy ? 'text-green-600' : 'text-red-500'
+                        isBuy ? 'text-blue-600' : 'text-red-500'
                       }`}>
-                        {isBuy ? '-' : '+'}{formatDualCurrency(trade.total, currency)}
+                        {isBuy ? '-' : '+'}{formatDualCurrency(trade.settlementCny ?? trade.total, trade.settlementCny!=null ? 'CNY' : currency)}
                       </span>
                       <p className="text-xs text-zinc-400">
                         {new Date(trade.executedAt).toLocaleDateString('zh-CN')}
@@ -383,11 +367,11 @@ export default function PositionDetailClient() {
 
           return (
             <div className="bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm">
-              <h2 className="text-base font-medium text-zinc-900 mb-4">买入批次</h2>
+              <h2 className="text-base font-medium text-zinc-900 mb-4">买入批次 · 成本含买入费用</h2>
               <div className="space-y-3">
                 {activeLots.map((lot) => {
                   const lotValue = lot.remainingQuantity * position.currentPrice;
-                  const lotCost = lot.remainingQuantity * lot.price;
+                  const lotCost = lot.remainingQuantity * lotCostPrice(lot,trades);
                   const lotPnl = lotValue - lotCost;
                   const lotPnlPercent = lotCost > 0 ? (lotPnl / lotCost) * 100 : 0;
                   const lotPnlColor = lotPnl >= 0 ? 'text-red-500' : 'text-green-600';
@@ -404,7 +388,7 @@ export default function PositionDetailClient() {
                           </span>
                           <span className="text-xs text-zinc-500">
                             @ {position.assetType === 'fund'
-                              ? formatPrice(lot.price, position.assetType)
+                              ? formatNumber(lot.price, 4)
                               : formatDualCurrency(lot.price, currency)}
                           </span>
                         </div>
@@ -430,7 +414,7 @@ export default function PositionDetailClient() {
                   <span className="text-sm text-zinc-500">累计成本</span>
                   <span className="text-sm font-medium text-zinc-700">
                     {formatDualCurrency(
-                      activeLots.reduce((sum, l) => sum + l.remainingQuantity * l.price, 0),
+                      activeLots.reduce((sum, l) => sum + l.remainingQuantity * lotCostPrice(l, trades), 0),
                       currency
                     )}
                   </span>

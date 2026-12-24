@@ -3,21 +3,18 @@
 import { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/client';
-import { useAppStore } from '@/lib/store';
 import AuthCard, { FormError, inputClass, buttonClass } from '@/components/AuthCard';
 
 function SignInForm() {
   const searchParams = useSearchParams();
-  const supabase = createClient();
-  const loadFromCloud = useAppStore((s) => s.loadFromCloud);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const nextPath = searchParams.get('next') || '/';
+  const target = searchParams.get('next') || '/';
+  const nextPath = /^\/(accounts|positions|trades|snapshots)(\/[a-zA-Z0-9-]+)?$/.test(target) ? target : '/';
   const urlError = searchParams.get('error');
 
   const handleSignIn = async (e: React.FormEvent) => {
@@ -29,26 +26,25 @@ function SignInForm() {
       return;
     }
 
-    setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-
-    if (error) {
-      setError(error.message);
-      setLoading(false);
-      return;
-    }
-
     try {
-      await loadFromCloud();
+      setLoading(true);
+      const response = await fetch('/api/auth/signin', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) {
+        setError(result.error || '登录失败');
+        return;
+      }
+      window.location.href = nextPath;
     } catch {
-      // 即使拉取失败也不阻塞跳转
+      setError('无法连接登录服务，请稍后重试');
+    } finally {
+      setLoading(false);
     }
-
-    // Hard navigation 让客户端 AuthProvider 重新评估 session
-    window.location.href = nextPath;
   };
 
   return (

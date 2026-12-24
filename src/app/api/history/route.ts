@@ -1,3 +1,5 @@
+import { cachedSeries } from '@/lib/server/historyFeeds';
+import { isDay } from '@/lib/marketHistory';
 import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
@@ -96,7 +98,7 @@ async function fetchEastmoneyHistory(symbol: string, start: string, end: string)
   const url = new URL('https://push2his.eastmoney.com/api/qt/stock/kline/get');
   url.searchParams.set('secid', secid);
   url.searchParams.set('klt', '101');
-  url.searchParams.set('fqt', '1');
+  url.searchParams.set('fqt', '0');
   url.searchParams.set('beg', start.replace(/-/g, ''));
   url.searchParams.set('end', end.replace(/-/g, ''));
   url.searchParams.set('lmt', '5000');
@@ -216,7 +218,7 @@ export async function GET(request: NextRequest) {
   if (symbols.length > MAX_SYMBOLS) {
     return NextResponse.json({ error: `单次最多查询 ${MAX_SYMBOLS} 个标的` }, { status: 400 });
   }
-  if (!DATE_PATTERN.test(start) || !DATE_PATTERN.test(end)) {
+  if (!DATE_PATTERN.test(start) || !DATE_PATTERN.test(end) || !isDay(start) || !isDay(end)) {
     return NextResponse.json({ error: '日期必须使用 YYYY-MM-DD 格式' }, { status: 400 });
   }
   const startTime = new Date(`${start}T00:00:00.000Z`).getTime();
@@ -228,6 +230,19 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '历史行情查询跨度不能超过 5 年' }, { status: 400 });
   }
 
-  const results = await Promise.all(symbols.map((symbol) => fetchHistory(symbol, start, end)));
+  const kind=searchParams.get('kind');
+  if (kind && kind!=='stock' && kind!=='fund' && kind!=='fx') {
+    return NextResponse.json({error:'无效的品种类型'},{status:400});
+  }
+  if (symbols.some(s=>!/^[-.A-Za-z0-9]{1,16}$/.test(s))) {
+    return NextResponse.json({error:'无效的标的代码'},{status:400});
+  }
+  const results = await Promise.all(symbols.map(async s=>{
+    const symbol=s.toUpperCase();
+    try {
+      if (kind==='stock' || kind==='fund' || kind==='fx') return await cachedSeries(kind,symbol,start,end);
+      return await fetchHistory(symbol,start,end);
+    } catch {return {symbol,points:[],error:'查询失败'};}
+  }));
   return NextResponse.json({ success: true, results });
 }

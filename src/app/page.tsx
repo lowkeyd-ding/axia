@@ -2,18 +2,20 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePrivacy } from '@/components/Privacy';
+import Icon from '@/components/Icon';
+import PortfolioAssistant from '@/components/PortfolioAssistant';
+import { useResearchPortfolio } from '@/lib/hooks/useResearchPortfolio';
+import { useAuth } from '@/components/AuthProvider';
 import { useAppStore } from '@/lib/store';
-import type { AssetType } from '@/types';
-import { ASSET_TYPE_CONFIG } from '@/types';
-import { useFxRates } from '@/lib/hooks/useFxRates';
-import { usePnLStats } from '@/lib/hooks/usePnLStats';
+import { HistoryStatus } from '@/components/MarketHistory';
 import { useBenchmarkComparison } from '@/lib/hooks/useBenchmarkComparison';
 import { convertToAccountCNY, getPositionCurrency } from '@/lib/fx';
-import { DEFAULT_PRICE_COLORS } from '@/config/colors';
-import { formatCurrency, formatDualCurrency, formatPercent } from '@/utils/format';
-import { computeAdvancedPerformance, computeCashFlowAdjustedPerformance, computeDailyMovement } from '@/lib/performance';
-import { buildDashboardSummary } from '@/lib/dashboard';
+import { historicRate } from '@/lib/returnEngine';
+import { ledgerDate } from '@/lib/businessDate';
+import { getPnLColor } from '@/config/colors';
+import { formatCurrency, formatPercent } from '@/utils/format';
+import { computeAdvancedPerformance, computeCashFlowAdjustedPerformance, openingFxEffect } from '@/lib/performance';
 import {
   ALLOCATION_CATEGORIES,
   calculateAllocationDeviations,
@@ -23,16 +25,12 @@ import {
 } from '@/lib/targetAllocation';
 
 export default function HomePage() {
-  const router = useRouter();
   const {
     accounts,
     positions,
     snapshots,
-    transfers,
     cashAdjustments,
     targetAllocations,
-    _syncStatus,
-    _syncError,
     addTargetAllocation,
     updateTargetAllocation,
   } = useAppStore();
@@ -46,22 +44,9 @@ export default function HomePage() {
     cash: '',
   });
   const [allocationError, setAllocationError] = useState<string | null>(null);
-  const { rates: fxRates } = useFxRates();
-  const pnlStats = usePnLStats();
-  const benchmark = useBenchmarkComparison(snapshots);
-
-  const dashboard = useMemo(() => buildDashboardSummary({
-    accounts,
-    positions,
-    snapshots,
-    transfers,
-    pnlStats,
-    syncStatus: _syncStatus,
-    syncError: _syncError,
-    priceUpdatedAt: null,
-    dataQuality: { complete: true, issues: [] },
-    fxRates,
-  }), [accounts, positions, snapshots, transfers, pnlStats, _syncStatus, _syncError, fxRates]);
+  const {masked,setMasked}=usePrivacy();
+  const {brief,assetAllocations,pnlStats,fxRates,transfers}=useResearchPortfolio(masked);
+  const benchmark = useBenchmarkComparison(snapshots, transfers);
 
   const totalStats = useMemo(() => {
     let totalInvestCNY = 0;
@@ -94,34 +79,11 @@ export default function HomePage() {
 
   const adjustedPerformance = useMemo(() => computeCashFlowAdjustedPerformance(snapshots, transfers), [snapshots, transfers]);
   const advancedPerformance = useMemo(() => computeAdvancedPerformance(snapshots, transfers), [snapshots, transfers]);
-  const dailyMovement = useMemo(() => computeDailyMovement(snapshots, transfers), [snapshots, transfers]);
+  const fxEffect = openingFxEffect(snapshots);
   const incomeAttribution = useMemo(() => cashAdjustments.reduce((totals, item) => {
-    totals[item.category] += item.amount;
+    totals[item.category] += item.amount * historicRate(item.currency,ledgerDate(item.occurredAt),snapshots,item.fxToCny);
     return totals;
-  }, { dividend: 0, interest: 0, tax: 0, fee: 0 }), [cashAdjustments]);
-  const assetAllocations = useMemo(() => {
-    const allocationMap = new Map<string, { type: AssetType; name: string; value: number }>();
-    (['stock', 'fund', 'bank_wealth_management', 'bank_cash'] as AssetType[]).forEach((type) => allocationMap.set(type, { type, name: ASSET_TYPE_CONFIG[type].label, value: 0 }));
-    allocationMap.set('cash', { type: 'bank_cash', name: '现金', value: 0 });
-
-    accounts.forEach((account) => {
-      const cash = allocationMap.get('cash');
-      if (cash) cash.value += convertToAccountCNY(account.balance, account.currency || 'CNY', 'CNY', fxRates);
-    });
-    positions.forEach((position) => {
-      const account = accounts.find((a) => a.id === position.accountId);
-      if (!account) return;
-      const value = convertToAccountCNY(position.currentPrice * position.quantity, getPositionCurrency(position.symbol, position.assetType, position.currency, account.currency || 'CNY'), 'CNY', fxRates);
-      const existing = allocationMap.get(position.assetType);
-      if (existing) existing.value += value;
-    });
-
-    const totalValue = Array.from(allocationMap.values()).reduce((sum, item) => sum + item.value, 0);
-    return Array.from(allocationMap.values())
-      .filter((item) => item.value > 0)
-      .map((item) => ({ type: item.type, name: item.name, value: item.value, percentage: totalValue > 0 ? (item.value / totalValue) * 100 : 0 }));
-  }, [accounts, positions, fxRates]);
-
+  }, { dividend: 0, interest: 0, tax: 0, fee: 0 }), [cashAdjustments, snapshots]);
   const activeTargetAllocation = targetAllocations[0];
   const allocationDeviations = useMemo(() => {
     if (!activeTargetAllocation) return [];
@@ -142,31 +104,8 @@ export default function HomePage() {
       .slice(0, 3);
   }, [activeTargetAllocation, assetAllocations, totalStats.totalAssetsCNY]);
 
-  const topHolding = useMemo(() => {
-    let best = null as null | { name: string; ratio: number };
-    if (totalStats.totalInvestCNY <= 0) return best;
-    positions.forEach((position) => {
-      const account = accounts.find((a) => a.id === position.accountId);
-      const value = convertToAccountCNY(position.currentPrice * position.quantity, getPositionCurrency(position.symbol, position.assetType, position.currency, account?.currency || 'CNY'), 'CNY', fxRates);
-      const ratio = value / totalStats.totalInvestCNY;
-      if (!best || ratio > best.ratio) best = { name: position.name, ratio };
-    });
-    return best;
-  }, [accounts, positions, fxRates, totalStats.totalInvestCNY]);
 
-  const needAttention = useMemo(() => {
-    const items: string[] = [];
-    if (dashboard.health.syncStatus === 'conflict') items.push('存在同步冲突，建议先处理再继续记账。');
-    if (dashboard.health.missingMonthEndSnapshots > 0) items.push(`仍有 ${dashboard.health.missingMonthEndSnapshots} 条月末快照缺失。`);
-    if (!dashboard.health.dataQuality.complete) items.push('当前绩效数据不完整。');
-    if (topHolding && topHolding.ratio > 0.4) items.push(`持仓集中度较高，${topHolding.name} 占投资资产比重较大。`);
-    return items.slice(0, 3);
-  }, [dashboard.health, topHolding]);
 
-  const hasVisibleData = accounts.length > 0 || positions.length > 0;
-  const getPnLColor = (value: number) => (value > 0 ? DEFAULT_PRICE_COLORS.rise : value < 0 ? DEFAULT_PRICE_COLORS.fall : 'text-zinc-400');
-
-  const openRoute = (path: string) => router.push(path);
   const openAllocationEditor = () => {
     setAllocationName(activeTargetAllocation?.name || '我的目标配置');
     setAllocationRows(ALLOCATION_CATEGORIES.reduce<Record<AllocationCategory, string>>((rows, { category }) => {
@@ -182,7 +121,7 @@ export default function HomePage() {
       const raw = allocationRows[category].trim();
       return raw === '' ? [] : [{ category, percentage: Number(raw) }];
     });
-    const error = !allocationName.trim() ? '请输入目标配置名称。' : validateAllocationRows(rows);
+    const error = !rows.length ? '请填写至少一项目标比例。' : !allocationName.trim() ? '请输入目标配置名称。' : validateAllocationRows(rows);
     if (error) {
       setAllocationError(error);
       return;
@@ -192,63 +131,136 @@ export default function HomePage() {
     setIsAllocationEditorOpen(false);
   };
 
+  const { localOnly } = useAuth();
+  const money = (amount: number) => masked ? '••••' : formatCurrency(amount);
+  const dateLabel = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }).format(new Date());
+  const colors = ['var(--color-blue-500)', '#82cffa', '#f5bc68', '#9aaec1'];
+  let offset = 0;
+  const segments = assetAllocations.map((item, index) => {
+    const start = offset;
+    offset += item.percentage;
+    return colors[index] + ' ' + start + '% ' + offset + '%';
+  });
+  const shortcuts = [
+    { href: accounts.length ? '/positions?new=1' : '/positions', label: '添加持仓', icon: 'chart', hint: '录入已有资产' },
+    { href: accounts.length ? '/trades?new=1' : '/trades', label: '记录交易', icon: 'trade', hint: '买入或卖出' },
+    { href: '/positions?import=1', label: 'AI 导入持仓', icon: 'spark', hint: '识别截图或表格' },
+  ] as const;
+
   return (
-    <div className="flex min-h-screen flex-col bg-[radial-gradient(circle_at_top,rgba(59,130,246,0.08),transparent_30%),linear-gradient(to_bottom,#fafafa,#f8fafc)] text-zinc-900">
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-6">
-        <section className="rounded-[28px] border border-white/60 bg-white/85 p-6 shadow-[0_12px_40px_rgba(24,24,27,0.06)] backdrop-blur">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-blue-600">数据健康</p>
-              <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-900">决策工作台</h1>
-              <p className="mt-2 text-sm text-zinc-500">先看状态，再看组合，再看行动。</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {dashboard.actions.slice(0, 3).map((action) => (
-                <button key={action.id} onClick={() => openRoute(action.href)} className="rounded-full bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
-                  {action.label}
-                </button>
-              ))}
-            </div>
+    <div className="dashboard">
+      <main className="shell pb-8">
+        <div className="flex items-center justify-between gap-2 py-6 md:py-8">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-5">
+            <h1>资产总览</h1>
+            <span className="flex items-center gap-2 text-xs text-zinc-500 sm:text-sm"><Icon name="date" size={16}/>{dateLabel}</span>
           </div>
-          <div className="mt-5 grid gap-3 md:grid-cols-3">
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4">
-              <p className="text-xs text-zinc-500">同步状态</p>
-              <p className="mt-1 text-lg font-semibold text-zinc-900">{dashboard.health.syncStatus === 'conflict' ? '冲突' : dashboard.health.syncStatus === 'dirty' ? '未同步' : dashboard.health.syncStatus === 'error' ? '错误' : '健康'}</p>
-              <p className="mt-1 text-xs text-zinc-500">{dashboard.health.syncMessage || '数据已就绪'}</p>
-            </div>
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4">
-              <p className="text-xs text-zinc-500">月末快照缺口</p>
-              <p className="mt-1 text-lg font-semibold text-zinc-900">{dashboard.health.missingMonthEndSnapshots} 条</p>
-              <p className="mt-1 text-xs text-zinc-500">需要补齐的历史月份</p>
-            </div>
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4">
-              <p className="text-xs text-zinc-500">数据完整性</p>
-              <p className="mt-1 text-lg font-semibold text-zinc-900">{dashboard.health.dataQuality.complete ? '完整' : '不完整'}</p>
-              <p className="mt-1 text-xs text-zinc-500">{dashboard.health.priceHealth === 'fresh' ? '价格有效' : '价格待确认'}</p>
-            </div>
-          </div>
-          {needAttention.length > 0 && (
-            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-              {needAttention.join(' ')}
-            </div>
-          )}
-        </section>
+          <Link href="/accounts?data=1" className="secondary"><Icon name="storage" size={16}/>数据管理</Link>
+        </div>
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between">
+        <div className="overview">
+          <section className={money(totalStats.totalAssetsCNY).length > 12 ? 'wealth compact-art' : 'wealth'}>
+            <svg viewBox="0 0 320 148" preserveAspectRatio="xMaxYMax meet" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="horizon">
+                  <stop stopColor="#a7dafe" stopOpacity="0"/>
+                  <stop offset="1" stopColor="#a7dafe" stopOpacity=".82"/>
+                </linearGradient>
+              </defs>
+              <circle cx="250" cy="50" r="23" fill="#fff" opacity=".83"/>
+              <path d="M8 112 Q55 106 96 86 T180 89 Q216 102 247 80 T320 64 V113Z" fill="url(#horizon)" opacity=".65"/>
+              <path d="M65 112 Q130 82 190 99 T270 94 Q297 83 320 86 V113Z" fill="url(#horizon)"/>
+              <path d="M10 113H320" stroke="url(#horizon)" strokeWidth="1.5"/>
+              <path d="M107 125h42m27 8h32m27-12h44m11 9h25" stroke="#8dcbf5" strokeWidth="1.6" strokeLinecap="round"/>
+              <path d="M195 30V105" stroke="#4e9bce" strokeWidth="2" strokeLinecap="round"/>
+              <path d="M190 38 149 99Q168 94 190 99Z" fill="white"/>
+              <path d="M200 47Q222 71 229 99H200Z" fill="#50b7fb"/>
+              <path d="M145 103H236L224 113H159Z" fill="#2998e4"/>
+              <path d="M196 30V40L213 35Z" fill="#ffbd65"/>
+              <path d="M99 47q7-1 11 5 3-6 10-7m6-13q5 0 8 4 3-5 8-6" stroke="#77b9e7" strokeWidth="1.8" strokeLinecap="round"/>
+            </svg>
             <div>
-              <h2 className="text-base font-medium text-zinc-900">今日组合状态</h2>
-              <p className="text-xs text-zinc-500">总资产、现金和投资资产都来自当前账本投影。</p>
+              <div className="balance-label flex items-center gap-2 text-sm">
+                总资产（CNY）
+                <button aria-label={masked ? '显示全站金额' : '隐藏全站金额'} title={masked ? '显示全站金额' : '隐藏全站金额'} className="p-1" onClick={() => setMasked(!masked)}><Icon name={masked ? 'hidden' : 'eye'} /></button>
+              </div>
+              <strong>{money(totalStats.totalAssetsCNY)}</strong>
             </div>
-            <Link href="/snapshots" className="text-sm text-blue-600 hover:text-blue-700">查看快照 →</Link>
-          </div>
-          <div className="mt-4 grid gap-4 md:grid-cols-5">
-            <div><p className="text-xs text-zinc-500">总资产</p><p className="mt-1 text-2xl font-semibold text-zinc-900">{hasVisibleData ? formatDualCurrency(totalStats.totalAssetsCNY, 'CNY') : '¥0.00'}</p></div>
-            <div><p className="text-xs text-zinc-500">现金</p><p className="mt-1 text-2xl font-semibold text-blue-600">{hasVisibleData ? formatDualCurrency(totalStats.totalCashCNY, 'CNY') : '¥0.00'}</p></div>
-            <div><p className="text-xs text-zinc-500">投资资产</p><p className="mt-1 text-2xl font-semibold text-zinc-900">{hasVisibleData ? formatDualCurrency(totalStats.totalInvestCNY, 'CNY') : '¥0.00'}</p></div>
-          </div>
-        </section>
-
+            <dl>
+              <div><dt>可用现金</dt><dd>{money(totalStats.totalCashCNY)}</dd></div>
+              <div><dt>持仓市值</dt><dd>{money(totalStats.totalInvestCNY)}</dd></div>
+              <div><dt>持仓价差</dt><dd>{!masked && totalStats.assetPnL > 0 && '+'}{money(totalStats.assetPnL)}</dd></div>
+            </dl>
+          </section>
+          <section className="panel">
+            <div className="flex items-center justify-between">
+              <h2>资产分布</h2>
+              <button onClick={openAllocationEditor} className="flex items-center gap-1.5 text-sm text-blue-600"><Icon name="target" size={16}/>{activeTargetAllocation ? '编辑目标' : '设置目标'}</button>
+            </div>
+            <div className="mt-6 flex items-center justify-between gap-5">
+              <div className="allocation-chart" style={{background: offset > 0 ? 'conic-gradient(' + segments.join(',') + ')' : 'var(--color-zinc-100)'}}>
+                <div><b className="text-xl font-semibold text-zinc-900">{positions.length}</b>笔持仓</div>
+              </div>
+              <div className="flex-1 space-y-3.5">
+                {assetAllocations.map((item, index) => (
+                  <div key={item.type} className="flex items-center gap-2 text-sm text-zinc-600" title={money(item.value)}>
+                    <span className="size-2.5 rounded-full" style={{background:colors[index]}}/>{item.name}
+                    <span className="ml-auto font-medium text-zinc-900">{offset ? item.percentage.toFixed(1) + '%' : '—'}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+          <section className="panel flex flex-col max-md:row-start-2">
+            <div className="flex items-center justify-between">
+              <h2>我的账户 <span className="ml-1 text-sm font-normal text-zinc-500">{accounts.length}</span></h2>
+              {accounts.length > 0 && <Link href="/accounts?new=1" className="flex items-center gap-1 text-sm text-blue-600"><Icon name="plus" size={16}/>添加账户</Link>}
+            </div>
+            {accounts.length ? <div className="mt-3">
+              {accounts.slice(0,4).map(account => {
+                const value = positions.filter(p => p.accountId === account.id).reduce((sum, p) =>
+                  sum + convertToAccountCNY(p.currentPrice * p.quantity, getPositionCurrency(p.symbol, p.assetType, p.currency, account.currency), 'CNY', fxRates),
+                  convertToAccountCNY(account.balance, account.currency, 'CNY', fxRates));
+                return <Link key={account.id} className="action-row" href={'/positions?account=' + encodeURIComponent(account.id)}>
+                  <span><Icon name="wallet"/></span>
+                  <div className="min-w-0 flex-1"><p className="truncate">{account.name}</p><p className="text-xs font-normal text-zinc-500">{account.currency}</p></div>
+                  {money(value)}<Icon name="right" size={15}/>
+                </Link>;
+              })}
+              <Link className="mt-3 block text-sm text-blue-600" href="/accounts">管理全部账户 →</Link>
+            </div> : <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-2 pt-5 text-center">
+              <svg aria-hidden="true" viewBox="0 0 120 76" width="102" height="65" fill="none">
+                <ellipse cx="60" cy="68" rx="46" ry="5" fill="#eef7fd"/>
+                <path fill="#bce6ff" d="m25 28 46-22q5-2 7 3l7 21z"/>
+                <rect x="31" y="15" width="58" height="39" rx="5" fill="#69bdfa" transform="rotate(-8 60 35)"/>
+                <rect x="23" y="23" width="70" height="43" rx="8" fill="#e6f6ff" stroke="#2498e5" strokeWidth="1.7"/>
+                <rect x="68" y="36" width="29" height="17" rx="5" fill="#fff" stroke="#2498e5" strokeWidth="1.7"/>
+                <circle cx="77" cy="44.5" r="2.5" fill="#2498e5"/>
+                <path d="M103 12v10m-5-5h10M11 40v7m-3.5-3.5h7" stroke="#88ccf8" strokeWidth="2" strokeLinecap="round"/>
+              </svg>
+              <h3 className="font-semibold">添加第一个账户</h3>
+              <p className="text-sm text-zinc-500">先填写账户和可用余额，再录入已有持仓或交易。</p>
+              <div className="mt-3 flex gap-3">
+                <Link className="primary" href="/accounts?new=1"><Icon name="plus"/>添加账户</Link>
+                <Link className="secondary" href="/accounts?data=1">导入备份</Link>
+              </div>
+            </div>}
+          </section>
+          <section className="panel">
+            <h2>快捷操作</h2>
+            <div className="mt-3">
+              {shortcuts.map(item => <Link key={item.href} href={item.href} className="action-row">
+                <span><Icon name={item.icon}/></span>{item.label}
+                <span className="text-xs font-normal text-zinc-500">{item.hint}</span><Icon name="right" size={16}/>
+              </Link>)}
+            </div>
+          </section>
+        </div>
+        {(accounts.some(a => a.currency !== 'CNY') || positions.some(p => getPositionCurrency(p.symbol, p.assetType, p.currency, 'CNY') !== 'CNY')) &&
+          <p className="my-4 text-xs text-zinc-500">外币资产按人民币估值。{fxRates.HKD>0 && <>1 港元 ≈ {fxRates.HKD.toFixed(6)} 元 · {fxRates.sources?.HKD}。</>}{!Number.isFinite(totalStats.totalAssetsCNY) && '汇率暂缺，相关金额待核对。'}</p>}
+        {localOnly && <p className="my-5 flex items-center gap-2 text-xs leading-5 text-zinc-500"><Icon name="shield" size={16}/>账本保存在当前浏览器。清除数据前请导出 JSON 备份。</p>}
+        {brief && <PortfolioAssistant brief={brief}/>}
+        {!masked && <div className="mt-5 grid min-w-0 grid-cols-1 gap-5">
         {cashAdjustments.length > 0 && (
           <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
             <h2 className="text-base font-medium text-zinc-900">收益归因</h2>
@@ -256,39 +268,52 @@ export default function HomePage() {
             <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
               <div><p className="text-xs text-zinc-500">股息</p><p className="mt-1 font-semibold text-red-500">+{formatCurrency(incomeAttribution.dividend)}</p></div>
               <div><p className="text-xs text-zinc-500">利息</p><p className="mt-1 font-semibold text-red-500">+{formatCurrency(incomeAttribution.interest)}</p></div>
-              <div><p className="text-xs text-zinc-500">税费</p><p className="mt-1 font-semibold text-green-600">-{formatCurrency(incomeAttribution.tax)}</p></div>
-              <div><p className="text-xs text-zinc-500">其他费用</p><p className="mt-1 font-semibold text-green-600">-{formatCurrency(incomeAttribution.fee)}</p></div>
+              <div><p className="text-xs text-zinc-500">税费</p><p className="mt-1 font-semibold text-zinc-800">-{formatCurrency(incomeAttribution.tax)}</p></div>
+              <div><p className="text-xs text-zinc-500">其他费用</p><p className="mt-1 font-semibold text-zinc-800">-{formatCurrency(incomeAttribution.fee)}</p></div>
             </div>
           </section>
         )}
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+        {accounts.length>0 && <>
+        <section className="min-w-0 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm sm:p-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="font-semibold text-zinc-900">投资表现</h2>
+            {snapshots.length >= 2 && <span className="text-xs text-zinc-500">{snapshots.at(-1)?.date} 至 {snapshots[0].date}</span>}
+          </div>
+          {snapshots.length>=2 && <>
+          <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-4">
+            {[
+              ['累计净收益',adjustedPerformance ? formatCurrency(adjustedPerformance.cumulativeReturn) : '—'],
+              [advancedPerformance.estimated?'时间加权 TWR（估算）':'时间加权 TWR',formatPercent(advancedPerformance.twrPercent ?? NaN)],
+              ['资金加权 XIRR（年化）',formatPercent(advancedPerformance.xirrPercent ?? NaN)],
+              ['期初外币汇兑影响',formatCurrency(fxEffect ?? NaN)],
+            ].map(([label,value])=><div key={label}><p className="text-xs text-zinc-500">{label}</p>
+              <p className="mt-1 break-all text-lg font-semibold tabular-nums text-zinc-900">{value}</p></div>)}
+          </div>
+          <p className="mt-4 text-xs leading-5 text-zinc-500">按所示区间的人民币快照计算，已扣除净入金。{snapshots.some(s=>!s.fxToCny && s.accountValues?.some(a=>a.currency!=='CNY')) && '含未锁定汇率的旧快照，请在「数据管理」的「资产快照」中核对历史估值。'}汇兑影响只计算期初外币资产，已包含在净收益中。{advancedPerformance.estimated && '期间缺少入金或出金当日估值，采用按天加权的修正迪茨法估算。'}</p>
+          {!advancedPerformance.complete && <p className="mt-2 text-xs text-amber-700">{advancedPerformance.issues.join('。')}</p>}
+          </>}
+          <div className="mt-4 grid grid-cols-3 gap-2 border-t border-zinc-100 pt-4">
+            {([['今日',pnlStats.daily],['本月',pnlStats.monthly],['今年',pnlStats.yearly]] as const).map(([label,stat])=>
+              <div key={label}><p className="text-xs text-zinc-500">{label}净收益</p>
+                <p className={'mt-1 break-all font-semibold '+getPnLColor(stat.change)}>{formatCurrency(stat.change)}</p>
+                {Number.isFinite(stat.changePercent) && <p className="text-xs text-zinc-500">{formatPercent(stat.changePercent)}</p>}
+              </div>)}
+          </div>
+          <p className="mt-3 text-xs leading-5 text-zinc-500">日、月、年按当前账本计算，简易收益率以期初资产加正净入金为分母。缺价格、汇率或期初记录时显示「—」。</p>
+          <HistoryStatus/>
+        </section>
+        {snapshots.length>=2 && <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
           <h2 className="text-base font-medium text-zinc-900">沪深300基准</h2>
           {benchmark.comparison ? (() => {
             const last = benchmark.comparison.points.at(-1)!;
             const excess = last.portfolio - last.benchmark;
-            return <div className="mt-4 grid gap-4 md:grid-cols-3"><div><p className="text-xs text-zinc-500">组合区间收益</p><p className="mt-1 text-lg font-semibold">{formatPercent(last.portfolio)}</p></div><div><p className="text-xs text-zinc-500">沪深300</p><p className="mt-1 text-lg font-semibold">{formatPercent(last.benchmark)}</p></div><div><p className="text-xs text-zinc-500">超额收益</p><p className={`mt-1 text-lg font-semibold ${getPnLColor(excess)}`}>{formatPercent(excess)}</p></div></div>;
-          })() : <p className="mt-3 text-sm text-zinc-500">{benchmark.loading ? '正在加载真实基准行情…' : benchmark.error || '至少需要两个资产快照才能比较。'}</p>}
-          <p className="mt-3 text-xs text-zinc-400">数据源：东方财富历史行情；以首个共同日期归一化比较。</p>
-        </section>
+            return <div className="mt-4 grid gap-4 md:grid-cols-3"><div><p className="text-xs text-zinc-500">组合区间回报</p><p className="mt-1 text-lg font-semibold">{formatPercent(last.portfolio)}</p></div><div><p className="text-xs text-zinc-500">沪深300</p><p className="mt-1 text-lg font-semibold">{formatPercent(last.benchmark)}</p></div><div><p className="text-xs text-zinc-500">变动差额</p><p className={`mt-1 text-lg font-semibold ${getPnLColor(excess)}`}>{formatPercent(excess)}</p></div></div>;
+          })() : <p className="mt-3 text-sm text-zinc-500">{benchmark.loading ? '正在加载真实基准行情…' : benchmark.error || '暂无可对比的基准行情。'}</p>}
+          <p className="mt-3 text-xs text-zinc-400">按首个共同日期比较，组合回报剔除外部出入金。行情来自东方财富。</p>
+        </section>}
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-medium text-zinc-900">绩效</h2>
-              <p className="text-xs text-zinc-500">区分今日变动、持仓盈亏和现金流调整后表现。</p>
-            </div>
-          </div>
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
-            <div><p className="text-xs text-zinc-500">今日变动</p><p className={`mt-1 text-lg font-semibold ${dailyMovement && dailyMovement.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{dailyMovement ? `${formatCurrency(dailyMovement.change)} (${formatPercent(dailyMovement.changePercent ?? 0)})` : '暂无数据'}</p></div>
-            <div><p className="text-xs text-zinc-500">本月收益</p><p className={`mt-1 text-lg font-semibold ${getPnLColor(pnlStats.monthly.change)}`}>{formatCurrency(pnlStats.monthly.change)} ({formatPercent(pnlStats.monthly.changePercent)})</p></div>
-            <div><p className="text-xs text-zinc-500">现金流调整后表现</p><p className="mt-1 text-lg font-semibold text-zinc-900">{adjustedPerformance?.cumulativeReturnPercent != null ? formatPercent(adjustedPerformance.cumulativeReturnPercent) : '数据不足'}</p></div>
-            <div><p className="text-xs text-zinc-500">TWR</p><p className="mt-1 text-lg font-semibold text-zinc-900">{advancedPerformance.twrPercent != null ? formatPercent(advancedPerformance.twrPercent) : '数据不足'}</p></div>
-            <div><p className="text-xs text-zinc-500">年化 XIRR</p><p className="mt-1 text-lg font-semibold text-zinc-900">{advancedPerformance.xirrPercent != null ? formatPercent(advancedPerformance.xirrPercent) : '数据不足'}</p></div>
-          </div>
-          {!advancedPerformance.complete && <p className="mt-3 text-xs text-zinc-500">{advancedPerformance.issues.join('；')}</p>}
-        </section>
-
+        </>}
         {activeTargetAllocation && allocationDeviations.length > 0 && (
           <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between">
@@ -310,7 +335,7 @@ export default function HomePage() {
           </section>
         )}
 
-        {rebalanceRecommendations.length > 0 && (
+        {totalStats.totalAssetsCNY > 0 && rebalanceRecommendations.length > 0 && (
           <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
             <h2 className="text-base font-medium text-zinc-900">再平衡建议</h2>
             <p className="mt-1 text-xs text-zinc-500">按当前总资产估算，仅作为组合调整参考。</p>
@@ -326,29 +351,7 @@ export default function HomePage() {
           </section>
         )}
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-medium text-zinc-900">行动</h2>
-              <p className="text-xs text-zinc-500">只保留最关键的入口。</p>
-            </div>
-          </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            {dashboard.actions.map((action) => (
-              <button key={action.id} onClick={() => openRoute(action.href)} className="rounded-full bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-200">
-                {action.label}
-              </button>
-            ))}
-            {!activeTargetAllocation && <button onClick={openAllocationEditor} className="rounded-full bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700">设置目标配置</button>}
-          </div>
-        </section>
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Link href="/accounts" className="rounded-xl border border-zinc-200 bg-white p-4 text-center shadow-sm">账户</Link>
-          <Link href="/positions" className="rounded-xl border border-zinc-200 bg-white p-4 text-center shadow-sm">持仓</Link>
-          <Link href="/trades" className="rounded-xl border border-zinc-200 bg-white p-4 text-center shadow-sm">交易</Link>
-          <Link href="/snapshots" className="rounded-xl border border-zinc-200 bg-white p-4 text-center shadow-sm">快照</Link>
-        </div>
+        </div>}
       </main>
       {isAllocationEditorOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" role="dialog" aria-modal="true" aria-label="编辑目标配置">

@@ -1,4 +1,3 @@
-import { createClient } from '@/lib/supabase/client';
 import type { Account, CashAdjustment, Position, Snapshot, Trade, Transfer, TargetAllocation, Lot, PriceSnapshot } from '@/types';
 import type { EconomicEvent } from '@/lib/domain/events';
 import { validateCloudSyncData } from '@/lib/dataValidation';
@@ -42,23 +41,6 @@ export interface SyncDiffSummary {
   snapshots: { added: number; removed: number; modified: number };
 }
 
-export interface SyncConflict {
-  reason: 'both_dirty' | 'cloud_newer' | 'local_newer';
-  localMeta: CloudSyncMeta;
-  cloudMeta: CloudSyncMeta;
-  summary: SyncDiffSummary;
-}
-
-export interface LocalSyncState {
-  schemaVersion: number;
-  revision: number;
-  deviceId: string;
-  lastSyncedRevision: number;
-  lastCloudRevision: number;
-  dirty: boolean;
-  updatedAt: string;
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -82,35 +64,6 @@ export function unwrapCloudSyncPayload(value: unknown): { data: CloudSyncData; m
     data: versioned.data,
     meta: isCloudSyncMeta(value.meta) ? value.meta : null,
   };
-}
-
-function getSupabaseConfig(): { url: string; anonKey: string } | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!url || !anonKey) {
-    console.error('[CloudSync] Missing Supabase public env vars');
-    return null;
-  }
-
-  return { url, anonKey };
-}
-
-/**
- * Per-user authenticated Supabase client.
- *
- * Returns null if the user is not logged in — callers MUST treat this as a
- * no-op (no cloud sync happens for anonymous visitors).
- */
-async function getAuthedClient(): Promise<{ client: ReturnType<typeof createClient>; userId: string } | null> {
-  if (!getSupabaseConfig()) return null;
-
-  const client = createClient();
-
-  const { data, error } = await client.auth.getSession();
-  if (error || !data.session?.user) return null;
-
-  return { client, userId: data.session.user.id };
 }
 
 function getDeviceId(): string {
@@ -170,118 +123,39 @@ export function summarizeSyncDiff(local: CloudSyncData, remote: CloudSyncData): 
   };
 }
 
-export function detectSyncConflict(params: {
-  localMeta: LocalSyncState;
-  cloudMeta: CloudSyncMeta;
-  localData: CloudSyncData;
-  cloudData: CloudSyncData;
-}): SyncConflict | null {
-  const localChanged = params.localMeta.dirty || params.localMeta.revision !== params.localMeta.lastSyncedRevision;
-  const cloudChanged = params.cloudMeta.revision !== params.localMeta.lastCloudRevision;
-
-  if (!localChanged && !cloudChanged) return null;
-
-  if (localChanged && cloudChanged) {
-    return {
-      reason: 'both_dirty',
-      localMeta: {
-        schemaVersion: params.localMeta.schemaVersion,
-        revision: params.localMeta.revision,
-        deviceId: params.localMeta.deviceId,
-        updatedAt: params.localMeta.updatedAt,
-      },
-      cloudMeta: params.cloudMeta,
-      summary: summarizeSyncDiff(params.localData, params.cloudData),
-    };
-  }
-
-  return null;
-}
-
-export async function syncToCloud(data: CloudSyncData, meta?: CloudSyncMeta): Promise<boolean> {
+export async function syncToCloud(userId: string, data: CloudSyncData, meta: CloudSyncMeta): Promise<boolean> {
   try {
-    const authed = await getAuthedClient();
-    if (!authed) {
-      console.log('[CloudSync] No active session, skipping sync');
-      return false;
-    }
-
-    return await upsertCloudData(authed.userId, data, meta);
+    return await upsertCloudData(userId, data, meta);
   } catch (error) {
     console.error('[CloudSync] Failed to sync to cloud:', error);
     return false;
   }
 }
 
-export async function syncToCloudForUser(data: CloudSyncData, userId: string, meta?: CloudSyncMeta): Promise<boolean> {
+export async function loadFromCloud(userId: string): Promise<CloudSyncRecord | null> {
   try {
-    return await upsertCloudData(userId, data, meta);
-  } catch (error) {
-    console.error('[CloudSync] Failed to sync to cloud for user:', error);
-    return false;
-  }
-}
-
-export async function loadFromCloud(): Promise<CloudSyncRecord | null> {
-  try {
-    const authed = await getAuthedClient();
-    if (!authed) return null;
-
-    const { data, error } = await authed.client
-      .from('axia_data')
-      .select('data, updated_at')
-      .eq('user_id', authed.userId)
-      .maybeSingle();
-
-    if (error || !data) return null;
-    const payload = unwrapCloudSyncPayload(data.data);
-    if (!payload) {
-      console.error('[CloudSync] Invalid cloud payload');
-      return null;
-    }
-    return {
-      data: payload.data,
-      updatedAt: typeof data.updated_at === 'string' ? data.updated_at : null,
-      meta: payload.meta,
-    };
+    const response = await fetch('/api/portfolio', { cache: 'no-store', credentials: 'same-origin', headers: { 'X-Axia-Ledger': userId } });
+    if (response.status === 401) return null;
+    if (!response.ok) throw new Error(`Portfolio API returned ${response.status}`);
+    const result = await response.json() as { record?: CloudSyncRecord | null };
+    return result.record || null;
   } catch (error) {
     console.error('[CloudSync] Failed to load from cloud:', error);
     return null;
   }
 }
 
-async function upsertCloudData(userId: string, data: CloudSyncData, meta?: CloudSyncMeta): Promise<boolean> {
-  const config = getSupabaseConfig();
-  if (!config) {
-    console.log('[CloudSync] Missing Supabase config, skipping upsert');
-    return false;
-  }
-
-  const client = createClient();
-  const packageData: CloudSyncPackage = {
-    meta: meta || advanceSyncMeta(),
-    data,
-  };
-
-  const { data: existing, error: readError } = await client.from('axia_data').select('data').eq('user_id', userId).maybeSingle();
-  if (readError) return false;
-  const current = existing ? unwrapCloudSyncPayload(existing.data) : null;
-  if (meta && current?.meta && meta.revision !== current.meta.revision + 1) {
-    console.error('[CloudSync] Revision conflict detected');
-    return false;
-  }
-
-  const { error } = await client.from('axia_data').upsert({
-    user_id: userId,
-    data: packageData,
-    updated_at: new Date().toISOString(),
+async function upsertCloudData(userId: string, data: CloudSyncData, meta: CloudSyncMeta): Promise<boolean> {
+  const response = await fetch('/api/portfolio', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Axia-Ledger': userId },
+    body: JSON.stringify({ data, meta }),
   });
-
-  if (error) {
-    console.error('[CloudSync] Upsert error:', error);
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string };
+    console.error('[CloudSync] Save rejected:', result.error || response.statusText);
     return false;
   }
-
-  console.log('[CloudSync] Data synced to cloud successfully');
   return true;
 }

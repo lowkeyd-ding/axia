@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import type { Account, AssetType, Position, Snapshot, Trade, Transfer } from '@/types';
+import { ASSET_TYPES, type Account, type AssetType, type Position, type Snapshot, type Trade, type Transfer } from '@/types';
 
 export type ExcelRow = Record<string, unknown>;
 
@@ -23,7 +23,6 @@ const ACCOUNT_TYPES: Record<string, Account['type']> = {
   bank: 'bank', securities: 'securities', fund: 'fund', other: 'other',
   银行: 'bank', 证券: 'securities', 基金: 'fund', 其他: 'other',
 };
-const ASSET_TYPES = new Set<AssetType>(['stock', 'fund', 'bank_wealth_management', 'bank_cash']);
 
 function text(row: ExcelRow, key: string, fallback = ''): string {
   const value = row[key];
@@ -45,7 +44,7 @@ function iso(value: unknown, fallback: string): string {
 }
 
 function assetType(value: string): AssetType {
-  return ASSET_TYPES.has(value as AssetType) ? value as AssetType : 'stock';
+  return ASSET_TYPES.includes(value as AssetType) ? value as AssetType : 'stock';
 }
 
 function parsePercent(value: unknown): number {

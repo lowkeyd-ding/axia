@@ -35,7 +35,7 @@ function parseAShareResponse(symbol: string, text: string): PriceData | null {
     const match = text.match(/="([^"]+)"/);
     if (!match) return null;
     const parts = match[1].split(',');
-    if (parts.length < 35) return null;
+    if (parts.length < 32) return null;
 
     const name = parts[0].trim();
     const open = parseFloat(parts[1]) || 0;
@@ -46,6 +46,10 @@ function parseAShareResponse(symbol: string, text: string): PriceData | null {
     const volume = parseFloat(parts[8]) || 0;
     const timestamp = parts[30] && parts[31] ? `${parts[30]} ${parts[31]}` : new Date().toISOString();
 
+    if ((Number(parts[3]) === 0 || price === prevClose) && parts[3].trim() && prevClose > 0 && open === 0 && volume === 0) {
+      return { symbol, name, price: prevClose, prevClose, timestamp, change: 0, changePercent: 0,
+        source: 'realtime', dataTier: 'cached', sourceLabel: '暂无成交，使用昨收价' };
+    }
     if (price === 0) return null;
 
     const change = price - prevClose;
@@ -90,15 +94,15 @@ function parseHKResponse(symbol: string, text: string): PriceData | null {
     if (parts.length < 15) return null;
 
     const name = parts[1]?.trim() || parts[0]?.trim() || '';
-    const prevClose = parseFloat(parts[2]) || 0;
-    const open = parseFloat(parts[3]) || 0;
+    const open = parseFloat(parts[2]) || 0;
+    const prevClose = parseFloat(parts[3]) || 0;
     const high = parseFloat(parts[4]) || 0;
     const low = parseFloat(parts[5]) || 0;
     const price = parseFloat(parts[6]) || 0;
     const change = parseFloat(parts[7]) || 0;
     const changePercent = parseFloat(parts[8]) || 0;
-    const volume = parseFloat(parts[11]) || 0;
-    const timestamp = parts[17] && parts[18] ? `${parts[17]} ${parts[18]}` : new Date().toISOString();
+    const volume = parseFloat(parts[12]) || 0;
+    const timestamp = parts[17] && parts[18] ? `${parts[17].replaceAll('/', '-')} ${parts[18]}` : new Date().toISOString();
 
     if (price === 0) return null;
 
@@ -183,10 +187,10 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
 
       if (exchange === 'SZ' || exchange === 'SH') {
         const result = parseAShareResponse(symbol, text);
-        if (result) return result;
+        if (result) return {...result,sourceLabel:result.sourceLabel || '新浪财经'};
       } else if (exchange === 'HK') {
         const result = parseHKResponse(symbol, text);
-        if (result) return result;
+        if (result) return {...result,sourceLabel:'新浪财经 · 港股'};
       }
     }
   } catch {}
@@ -223,7 +227,7 @@ async function fetchFromEastMoney(symbol: string, exchange: string): Promise<Pri
     return {
       symbol, name: info.f58 || symbol, price, change, changePercent, prevClose,
       open: info.f46 / 100, high: info.f44 / 100, low: info.f45 / 100, volume: info.f47 / 100,
-      timestamp: new Date().toISOString(), source: 'realtime'
+      timestamp: new Date().toISOString(), source: 'realtime', sourceLabel:'东方财富 · 获取时间'
     };
   } catch {
     return null;
@@ -299,7 +303,7 @@ async function fetchHKFromEastMoney(symbol: string): Promise<PriceData | null> {
     return {
       symbol, name: info.f58 || symbol, price, change, changePercent, prevClose,
       open: info.f46 / 1000, high: info.f44 / 1000, low: info.f45 / 1000, volume: info.f47,
-      timestamp: new Date().toISOString(), source: 'realtime', exchange: 'HK'
+      timestamp: new Date().toISOString(), source: 'realtime', sourceLabel:'东方财富 · 获取时间', exchange: 'HK'
     };
   } catch {
     return null;

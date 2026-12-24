@@ -19,6 +19,7 @@
 
 # production
 /build
+/backups
 
 # misc
 .DS_Store
@@ -39,3 +40,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local AI budget counter
+/.axia-private/
+
+# Native settings helper built from scripts/AISettings.swift
+/配置AI.app/
+
+*.key
+*.dump
+!.env.example

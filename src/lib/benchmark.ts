@@ -126,7 +126,7 @@ export function buildBenchmarkComparison(args: {
   const endDate = sharedDates[sharedDates.length - 1];
   const basePortfolio = portfolioByDate.get(startDate);
   const baseBenchmark = benchmarkForDate(startDate);
-  if (!basePortfolio || !baseBenchmark) return null;
+  if (!basePortfolio || !baseBenchmark || basePortfolio.portfolio <= -100 || baseBenchmark.value <= 0) return null;
 
   const points: BenchmarkComparisonPoint[] = [];
   for (const date of sharedDates) {
@@ -136,7 +136,7 @@ export function buildBenchmarkComparison(args: {
     points.push({
       date,
       dateLabel: p.dateLabel,
-      portfolio: Number((p.portfolio - basePortfolio.portfolio).toFixed(2)),
+      portfolio: Number((((100 + p.portfolio) / (100 + basePortfolio.portfolio) - 1) * 100).toFixed(2)),
       benchmark: Number(((b.value / baseBenchmark.value - 1) * 100).toFixed(2)),
     });
   }

@@ -2,27 +2,34 @@
 
 /**
  * useFxRates
- * React hook that fetches and caches FX + HKEX rates.
- * Always returns a non-null FxRates (defaults on first render, live data after).
+ * React hook that fetches and caches dated valuation rates.
+ * Always returns a non-null FxRates (missing prices stay unavailable until loaded).
  *
  * import { useFxRates } from '@/lib/hooks/useFxRates';
  * const { rates, loading } = useFxRates();
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { getFxRates, type FxRates } from '@/lib/fx';
-import { DEFAULT_EXCHANGE_RATES } from '@/config/exchangeRates';
+import type { FxRates } from '@/lib/fx';
+import { emptyRates } from '@/lib/fx';
+import { getBusinessDate } from '@/lib/businessDate';
 
-const DEFAULTS: FxRates = {
-  HKD: DEFAULT_EXCHANGE_RATES.HKD,
-  USD: DEFAULT_EXCHANGE_RATES.USD,
-  EUR: DEFAULT_EXCHANGE_RATES.EUR,
-  JPY: DEFAULT_EXCHANGE_RATES.JPY,
-  GBP: DEFAULT_EXCHANGE_RATES.GBP,
-};
+let pending: Promise<FxRates> | undefined;
+
+function getFxRates(): Promise<FxRates> {
+  pending ??= fetch('/api/rates', { cache: 'no-store' })
+    .then(async response => {
+      if (!response.ok) return emptyRates();
+      const data: FxRates = await response.json();
+      return data.asOf && data.asOf !== getBusinessDate() ? emptyRates() : data;
+    })
+    .catch(emptyRates)
+    .finally(() => { pending = undefined; });
+  return pending;
+}
 
 export function useFxRates() {
-  const [rates, setRates] = useState<FxRates>(DEFAULTS);
+  const [rates, setRates] = useState<FxRates>(emptyRates);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -42,7 +49,14 @@ export function useFxRates() {
       setRates(nextRates);
       setLoading(false);
     });
-    return () => { active = false; };
+    const refresh = () => { if (document.visibilityState === 'visible') void load(); };
+    const timer = window.setInterval(refresh, 300000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [load]);
 
   return { rates, loading, refresh: load };

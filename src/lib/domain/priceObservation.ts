@@ -1,6 +1,5 @@
 import type { AssetType } from '@/types';
 import type { CurrencyCode } from './money';
-import { getBusinessDate } from './businessDate';
 
 export type PriceObservationKind = 'closing' | 'intraday' | 'manual';
 export type PriceObservationStatus = 'valid' | 'stale' | 'invalid';
@@ -28,13 +27,6 @@ export interface HistoricalValuationResult {
   sourceObservationId?: string;
   complete: boolean;
   missingReason?: string;
-}
-
-export function normalizeObservation(observation: PriceObservation): PriceObservation {
-  return {
-    ...observation,
-    symbol: observation.symbol.toUpperCase(),
-  };
 }
 
 export function currentPriceFromObservations(observations: PriceObservation[]): PriceObservation | null {
@@ -80,8 +72,4 @@ export function createPriceObservation(input: Omit<PriceObservation, 'symbol' | 
     symbol: input.symbol.toUpperCase(),
     fetchedAt: input.fetchedAt || new Date().toISOString(),
   };
-}
-
-export function createHistoricalValuationSummary(symbol: string, observations: PriceObservation[]): HistoricalValuationResult {
-  return historicalValuationAt(symbol, getBusinessDate(), observations);
 }

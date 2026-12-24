@@ -72,13 +72,6 @@ export function calculateAllocationDeviations(
   return deviations.sort((a, b) => Math.abs(b.deviation) - Math.abs(a.deviation));
 }
 
-export function formatAllocationDeviation(deviation: AllocationDeviation): string {
-  const diff = Math.abs(deviation.deviation).toFixed(2);
-  if (deviation.status === '高于目标') return `高于目标 ${diff}%`;
-  if (deviation.status === '低于目标') return `低于目标 ${diff}%`;
-  return '偏离较大';
-}
-
 export function calculateRebalanceRecommendations(
   current: Partial<Record<AllocationCategory, number>>,
   allocation: TargetAllocation,

@@ -1,29 +1,24 @@
 'use client';
 
+import PositionImport from '@/components/PositionImport';
+import Icon from '@/components/Icon';
+
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react';
 import { formatBusinessDateTime, getBusinessDate } from '@/lib/businessDate';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
-import { refreshPricesByType, getPrice } from '@/lib/priceApi';
+import { useValuation,HistoryStatus } from '@/components/MarketHistory';
+import { refreshPricesByType, getPrice,quoteMeta,quoteDay, type PriceData } from '@/lib/priceApi';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbolLookup';
-import type { Position, Account, AssetType } from '@/types';
-import { ASSET_TYPE_CONFIG } from '@/types';
+import type { Position, AssetType } from '@/types';
+import { ACCOUNT_TYPE_LABELS, ASSET_TYPES, ASSET_TYPE_CONFIG, isBankProduct } from '@/types';
 import { formatDualCurrency, formatNativeAmount, formatPercent } from '@/utils/format';
-import { inferCurrencyFromSymbol } from '@/lib/fx';
-import { DEFAULT_PRICE_COLORS } from '@/config/colors';
+import { rateOf,validRate,getPositionCurrency } from '@/lib/fx';
+import { getPnLColor } from '@/config/colors';
 import { usePnLStats, computePositionPnLRaw } from '@/lib/hooks/usePnLStats';
 import { useFxRates } from '@/lib/hooks/useFxRates';
-import { buildMissingMonthEndSnapshots } from '@/lib/monthEndSnapshots';
 
-const ACCOUNT_TYPE_LABELS: Record<Account['type'], string> = {
-  bank: '银行',
-  securities: '证券',
-  fund: '基金',
-  other: '其他',
-};
-
-const ASSET_TYPES: AssetType[] = ['stock', 'fund', 'bank_wealth_management', 'bank_cash'];
 
 interface FormData {
   accountId: string;
@@ -35,8 +30,6 @@ interface FormData {
   avgCost: string;
   currentPrice: string;
   buyDate: string;
-  expectedReturn?: string; // For bank_wealth_management
-  maturityDate?: string; // For bank_wealth_management
 }
 
 const initialFormData: FormData = {
@@ -48,38 +41,40 @@ const initialFormData: FormData = {
   quantity: '',
   avgCost: '',
   currentPrice: '',
-  buyDate: new Date().toISOString().slice(0, 10),
+  buyDate: getBusinessDate(),
 };
 
 function PositionsPageContent() {
   const router = useRouter();
-  const { positions, accounts, trades, priceSnapshots, addPosition, updatePosition, deletePosition, addPriceSnapshot } = useAppStore();
-  const pnlStats = usePnLStats();
+  const { positions, accounts, addPosition, updatePosition, deletePosition, addPriceSnapshot } = useAppStore();
   const searchParams = useSearchParams();
   const filterAccountId = searchParams.get('account');
+  const pnlStats = usePnLStats(filterAccountId || undefined);
 
   // Pre-compute period P&L for each position (pure function, no hooks)
   const { rates: fxRates } = useFxRates();
+  const ctx=useValuation();
   const periodPnLMap = useMemo(() => {
-    const result = new Map<string, { daily: number; monthly: number; yearly: number }>();
+    const result = new Map<string, ReturnType<typeof computePositionPnLRaw>>();
     positions.forEach((pos) => {
-      const pnl = computePositionPnLRaw(pos, accounts, fxRates, priceSnapshots, trades);
-      result.set(pos.id, {
-        daily: pnl.daily.change,
-        monthly: pnl.monthly.change,
-        yearly: pnl.yearly.change,
-      });
+      const pnl = computePositionPnLRaw(pos, accounts, fxRates, ctx.prices,ctx.trades,ctx);
+      result.set(pos.id,pnl);
     });
     return result;
-  }, [positions, accounts, fxRates, priceSnapshots, trades]);
+  }, [positions, accounts, fxRates,ctx]);
 
-  const [priceTierMap, setPriceTierMap] = useState<Map<string, { tier: string; sourceLabel?: string; timestamp?: string }>>(new Map());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [importOpen,setImportOpen]=useState(()=>searchParams.get('import')==='1');
+  const [importMessage,setImportMessage]=useState('');
+  function closeImport() {
+    setImportOpen(false);
+    if (searchParams.get('import')==='1') router.replace('/positions');
+  }
+  const [isModalOpen, setIsModalOpen] = useState(() => searchParams.get('new') === '1' && accounts.length > 0);
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
-  const [formData, setFormData] = useState<FormData>(initialFormData);
+  const [formData, setFormData] = useState<FormData>(() => ({ ...initialFormData, accountId: accounts.find(a => a.id === filterAccountId)?.id || accounts[0]?.id || '', buyDate: getBusinessDate() }));
   const [errors, setErrors] = useState<Partial<Record<keyof FormData, string>>>({});
   const [symbolSuggestions, setSymbolSuggestions] = useState<SymbolInfo[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -88,29 +83,6 @@ function PositionsPageContent() {
   const suggestionRef = useRef<HTMLDivElement>(null);
   const symbolInputRef = useRef<HTMLInputElement>(null);
 
-  const appendHistoricalMonthEndSnapshots = useCallback((position: Position) => {
-    const startDate = position.buyDate ? position.buyDate.slice(0, 10) : position.createdAt.slice(0, 10);
-    const existingDates = new Set(useAppStore.getState().snapshots.map((snapshot) => snapshot.date));
-    const generated = buildMissingMonthEndSnapshots(
-      {
-        date: getBusinessDate(),
-        accounts,
-        positions: [position],
-        trades,
-        transfers: [],
-        fxRates,
-        priceSnapshots,
-      },
-      startDate,
-      existingDates
-    );
-    if (generated.length > 0) {
-      const merged = [...useAppStore.getState().snapshots, ...generated].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-      useAppStore.getState().setSnapshots(merged);
-    }
-  }, [accounts, trades, fxRates, priceSnapshots]);
-
-  // Filter positions by account if filterAccountId is set
   const filteredPositions = useMemo(() => {
     if (!filterAccountId) return positions;
     return positions.filter(p => p.accountId === filterAccountId);
@@ -170,6 +142,19 @@ function PositionsPageContent() {
     setShowSuggestions(false);
   };
 
+  const applyQuote = useCallback((position: Position, data: PriceData) => {
+    const { id, symbol, assetType, accountId } = position;
+    if (assetType !== 'stock' && assetType !== 'fund') return;
+    const quote = quoteMeta(data);
+    const currency = accounts.find(a => a.id === accountId)?.currency || 'CNY';
+    updatePosition(id, { currentPrice: data.price, quote });
+    addPriceSnapshot({
+      symbol, assetType, date: quoteDay(data), price: data.price,
+      currency: getPositionCurrency(symbol, assetType, position.currency, currency),
+      source: data.source, dataTier: quote.tier,
+    });
+  }, [accounts, updatePosition, addPriceSnapshot]);
+
   // Refresh all positions
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
@@ -181,10 +166,10 @@ function PositionsPageContent() {
     try {
       // Filter out bank products (bank_wealth_management and bank_cash) - they don't have tradeable symbols
       const tradeablePositions = positions.filter(
-        (p) => p.assetType !== 'bank_wealth_management' && p.assetType !== 'bank_cash' && p.symbol
+        (p) => !isBankProduct(p.assetType) && p.symbol
       );
       const uniquePositions = [...new Map(
-        tradeablePositions.map((position) => [position.symbol.toUpperCase(), position])
+        tradeablePositions.map((position) => [position.assetType + ':' + position.symbol.toUpperCase(), position])
       ).values()];
       const symbols = uniquePositions.map((position) => position.symbol.toUpperCase());
       const assetTypes = uniquePositions.map((position) => position.assetType as 'stock' | 'fund');
@@ -194,49 +179,19 @@ function PositionsPageContent() {
       // Even if some symbols failed, update the ones that succeeded
       if (result.prices && result.prices.length > 0) {
         result.prices.forEach((priceData) => {
-          const matchingPositions = positions.filter(
-            (position) => position.symbol.toUpperCase() === priceData.symbol.toUpperCase()
+          const matchingPositions = tradeablePositions.filter(
+            (position) => position.symbol.toUpperCase().replace(/\.OF$/, '') === priceData.symbol.toUpperCase() && position.assetType === priceData.assetType
           );
           matchingPositions.forEach((position) => {
-            updatePosition(position.id, { currentPrice: priceData.price });
-            addPriceSnapshot({ symbol: position.symbol, assetType: position.assetType as 'stock' | 'fund', date: getBusinessDate(), price: priceData.price, currency: position.currency || inferCurrencyFromSymbol(position.symbol), source: priceData.source, dataTier: priceData.dataTier });
-            const cacheKey = position.id;
-            setPriceTierMap((current) => {
-              const next = new Map(current);
-              next.set(cacheKey, {
-                tier: priceData.dataTier || 'cached',
-                sourceLabel: priceData.sourceLabel,
-                timestamp: priceData.timestamp,
-              });
-              return next;
-            });
+            applyQuote(position, priceData);
             successCount++;
           });
         });
         setLastRefresh(new Date());
       }
 
-      const normalizeSymbol = (value: string) => value.toUpperCase().replace(/\.OF$/, '');
-      const successfulSymbols = new Set(result.prices?.map((p) => normalizeSymbol(p.symbol)) || []);
-      failedCount = symbols.filter((s) => !successfulSymbols.has(normalizeSymbol(s))).length;
-      const failureMap = new Map<string, string>();
-      (result.errorDetails || []).forEach((item) => {
-        failureMap.set(normalizeSymbol(item.symbol), item.reason);
-      });
-      const fallbackFailures = (result.errors || [])
-        .map((message) => {
-          const [symbol, ...rest] = message.split(':');
-          return { symbol: symbol.trim(), reason: rest.join(':').trim() || '未知原因' };
-        });
-      fallbackFailures.forEach((item) => {
-        const key = normalizeSymbol(item.symbol);
-        if (!failureMap.has(key)) {
-          failureMap.set(key, item.reason);
-        }
-      });
-      const failedBySymbol = symbols
-        .filter((s) => !successfulSymbols.has(normalizeSymbol(s)))
-        .map((symbol) => `${symbol}: ${failureMap.get(normalizeSymbol(symbol)) || '未命中任何可用来源'}`);
+      const failedBySymbol = (result.errorDetails ?? []).map(item => item.symbol + ': ' + item.reason);
+      failedCount = failedBySymbol.length;
       if (successCount > 0) {
         setRefreshStatus(
           failedCount > 0
@@ -250,7 +205,7 @@ function PositionsPageContent() {
       }
     } catch {
       failedCount = positions.filter(
-        (p) => p.assetType !== 'bank_wealth_management' && p.assetType !== 'bank_cash'
+        (p) => !isBankProduct(p.assetType)
       ).length;
       setRefreshStatus(failedCount > 0 ? `行情更新失败（失败 ${failedCount}）\n请检查网络或上游接口` : '暂无可更新的行情标的');
     } finally {
@@ -259,7 +214,7 @@ function PositionsPageContent() {
         setPriceUpdateToast({ success: successCount, failed: failedCount });
       }
     }
-  }, [positions, isRefreshing, updatePosition, addPriceSnapshot]);
+  }, [positions, isRefreshing, applyQuote]);
 
   // Refresh single position price
   const handleRefreshSingle = async (position: Position) => {
@@ -271,21 +226,11 @@ function PositionsPageContent() {
       const result = await getPrice(position.symbol, position.assetType as 'stock' | 'fund');
 
       if (result) {
-        updatePosition(position.id, { currentPrice: result.price });
-        addPriceSnapshot({ symbol: position.symbol, assetType: position.assetType as 'stock' | 'fund', date: getBusinessDate(), price: result.price, currency: position.currency || inferCurrencyFromSymbol(position.symbol), source: result.source, dataTier: result.dataTier });
-        setPriceTierMap((current) => {
-          const next = new Map(current);
-          next.set(position.id, {
-            tier: result.dataTier || 'cached',
-            sourceLabel: result.sourceLabel,
-            timestamp: result.timestamp,
-          });
-          return next;
-        });
+        applyQuote(position, result);
         setRefreshStatus(`已于 ${formatBusinessDateTime(new Date())} 刷新`);
         setPriceUpdateToast({ success: 1, failed: 0 });
       } else {
-        setRefreshStatus(`行情更新失败（成功 0，失败 1）\n${position.symbol}: 请检查该基金是否能访问上游净值接口`);
+        setRefreshStatus(`行情更新失败（成功 0，失败 1）\n${position.symbol}: 暂时无法获取行情，已保留原价`);
         setPriceUpdateToast({ success: 0, failed: 1 });
       }
     } catch {
@@ -298,19 +243,6 @@ function PositionsPageContent() {
         return next;
       });
     }
-  };
-
-  // Format price for display - funds need 4 decimal places
-  const formatPrice = (value: number, assetType: string) => {
-    const decimals = assetType === 'fund' ? 4 : 2;
-    return value.toFixed(decimals);
-  };
-
-  // 盈亏颜色 (A股红涨绿跌)
-  const getPnLColor = (value: number) => {
-    if (value > 0) return DEFAULT_PRICE_COLORS.rise;
-    if (value < 0) return DEFAULT_PRICE_COLORS.fall;
-    return 'text-zinc-400';
   };
 
   const getAccountName = (accountId: string) => {
@@ -343,11 +275,11 @@ function PositionsPageContent() {
 
   const openAddModal = () => {
     if (accounts.length === 0) {
-      setPriceUpdateToast({ success: 0, failed: 1 });
+      router.push('/accounts?new=1');
       return;
     }
     setEditingPosition(null);
-    setFormData({ ...initialFormData, accountId: accounts[0].id });
+    setFormData({ ...initialFormData, accountId: filterAccount?.id || accounts[0].id, buyDate: getBusinessDate() });
     setErrors({});
     setIsModalOpen(true);
   };
@@ -406,7 +338,10 @@ function PositionsPageContent() {
         buyDate: formData.buyDate || undefined,
       });
     } else {
-      const result = addPosition({
+      const code=getPositionCurrency(formData.symbol,formData.assetType,formData.currency,accounts.find(a=>a.id===formData.accountId)?.currency || 'CNY');
+      const openingRate=rateOf(fxRates,code);
+      addPosition({
+        openingFx:validRate(openingRate) && (!formData.buyDate || formData.buyDate===getBusinessDate())?openingRate:undefined,
         accountId: formData.accountId,
         assetType: formData.assetType,
         symbol: formData.symbol.trim().toUpperCase(),
@@ -417,15 +352,10 @@ function PositionsPageContent() {
         currentPrice: parseFloat(formData.currentPrice),
         buyDate: formData.buyDate || undefined,
       });
-      if (result.success && result.data) {
-        appendHistoricalMonthEndSnapshots(result.data);
-      }
+
     }
 
-    setFormData(initialFormData);
-    setErrors({});
-    setEditingPosition(null);
-    setIsModalOpen(false);
+    handleClose();
   };
 
   const handleClose = () => {
@@ -440,8 +370,6 @@ function PositionsPageContent() {
     }
   };
 
-  const isBankProduct = (type: AssetType) =>
-    type === 'bank_wealth_management' || type === 'bank_cash';
 
   const getSourceLabel = (assetType: AssetType) => {
     if (assetType === 'fund') return '基金净值';
@@ -451,14 +379,16 @@ function PositionsPageContent() {
 
   const DATA_TIER_META: Record<string, { label: string; color: string }> = {
     realtime: { label: '实时', color: 'text-blue-600 bg-blue-50 border-blue-200' },
-    estimate: { label: '盘中估值', color: 'text-amber-600 bg-amber-50 border-amber-200' },
-    confirmed: { label: '确认净值', color: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
+    manual: { label: '手工价', color: 'text-zinc-500 bg-zinc-50 border-zinc-200' },
+    unknown: { label: '来源未记录', color: 'text-zinc-500 bg-zinc-50 border-zinc-200' },
+    estimate: { label: '估算价', color: 'text-amber-600 bg-amber-50 border-amber-200' },
+    confirmed: { label: '确认净值', color: 'text-blue-600 bg-blue-50 border-blue-200' },
     cached: { label: '缓存', color: 'text-zinc-500 bg-zinc-50 border-zinc-200' },
     stale: { label: '已过期', color: 'text-red-500 bg-red-50 border-red-200' },
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-[radial-gradient(circle_at_top,rgba(59,130,246,0.06),transparent_24%),linear-gradient(to_bottom,#fafafa,#f8fafc)] text-zinc-900">
+    <div className="ledger-page">
       {/* Price Update Toast */}
       {priceUpdateToast && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-3 rounded-lg shadow-xl bg-white/95 backdrop-blur border border-zinc-200">
@@ -481,9 +411,9 @@ function PositionsPageContent() {
         </div>
       )}
 
-      <header className="border-b border-white/60 bg-white/75 backdrop-blur-xl shadow-[0_1px_0_rgba(255,255,255,0.6),0_8px_30px_rgba(24,24,27,0.04)]">
+      <header>
         <div className="max-w-4xl mx-auto px-4 py-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">持仓总览</h1>
               {refreshStatus ? (
@@ -496,20 +426,20 @@ function PositionsPageContent() {
               {positions.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
                   <span className="text-zinc-500">
-                    今日 <span className={`font-medium ${pnlStats.daily.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(Math.abs(pnlStats.daily.change), 'CNY')} ({formatPercent(pnlStats.daily.changePercent)})</span>
+                    账户净损益 · 今日 <span className={`font-medium ${pnlStats.daily.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.daily.change, 'CNY')}{Number.isFinite(pnlStats.daily.changePercent) && ' ('+formatPercent(pnlStats.daily.changePercent)+')'}</span>
                   </span>
                   <span className="text-zinc-400">|</span>
                   <span className="text-zinc-500">
-                    本月 <span className={`font-medium ${pnlStats.monthly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(Math.abs(pnlStats.monthly.change), 'CNY')} ({formatPercent(pnlStats.monthly.changePercent)})</span>
+                    本月 <span className={`font-medium ${pnlStats.monthly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.monthly.change, 'CNY')}{Number.isFinite(pnlStats.monthly.changePercent) && ' ('+formatPercent(pnlStats.monthly.changePercent)+')'}</span>
                   </span>
                   <span className="text-zinc-400">|</span>
                   <span className="text-zinc-500">
-                    今年 <span className={`font-medium ${pnlStats.yearly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(Math.abs(pnlStats.yearly.change), 'CNY')} ({formatPercent(pnlStats.yearly.changePercent)})</span>
+                    今年 <span className={`font-medium ${pnlStats.yearly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.yearly.change, 'CNY')}{Number.isFinite(pnlStats.yearly.changePercent) && ' ('+formatPercent(pnlStats.yearly.changePercent)+')'}</span>
                   </span>
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={handleRefresh}
                 disabled={isRefreshing || positions.length === 0}
@@ -531,12 +461,20 @@ function PositionsPageContent() {
                 </svg>
                 {isRefreshing ? '刷新中...' : '刷新全部'}
               </button>
+              <button className="secondary text-blue-700" onClick={()=>{setImportMessage('');setImportOpen(true);}}>
+                <Icon name="spark" size={16}/>AI 导入持仓
+              </button>
+              {accounts.length > 0 && <button className="primary" onClick={openAddModal}>＋ 添加持仓</button>}
             </div>
           </div>
         </div>
       </header>
+      <div className="mx-auto w-full max-w-4xl px-4"><HistoryStatus/></div>
 
+      {importOpen && <PositionImport account={filterAccount?.id} rates={fxRates} close={closeImport}
+        done={(count,name)=>{setImportMessage('已向「'+name+'」导入 '+count+' 条持仓，账户现金未变。');closeImport();}}/>}
       <main className="flex-1 max-w-4xl mx-auto w-full px-4 py-6">
+        {importMessage && <p role="status" className="mb-4 rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-900">{importMessage}</p>}
         {filterAccount && (
           <div className="mb-4">
             <Link
@@ -576,8 +514,9 @@ function PositionsPageContent() {
               {filterAccount ? `暂无${filterAccount.name}的持仓` : '暂无持仓'}
             </h2>
             <p className="text-sm text-zinc-500">
-              {filterAccount ? '点击右下角按钮添加该账户的持仓' : '点击右下角按钮添加您的第一笔持仓'}
+              {accounts.length ? '已有持仓可直接录入，不会扣减现金。新买入请使用交易页。' : '先添加账户，再录入已有持仓。'}
             </p>
+            <button className="primary mt-5" onClick={openAddModal}>{accounts.length ? '添加持仓' : '添加账户'}</button>
             {filterAccount && (
               <Link
                 href="/positions"
@@ -591,18 +530,20 @@ function PositionsPageContent() {
           <div className="space-y-2">
             {filteredPositions.map((position) => {
               const { pnlAmount, pnlPercent } = calculatePnL(position);
-              const currency = position.currency || inferCurrencyFromSymbol(position.symbol);
+              const currency = getPositionCurrency(position.symbol,position.assetType,position.currency,accounts.find(a=>a.id===position.accountId)?.currency || 'CNY');
               const assetConfig = ASSET_TYPE_CONFIG[position.assetType];
               const pnlColor = getPnLColor(pnlAmount);
+              const quote = position.quote;
+              const tier = quote ? DATA_TIER_META[quote.tier] : !isBankProduct(position.assetType) && DATA_TIER_META.unknown;
               const isRefreshing = refreshingSymbols.has(position.symbol);
-              const periodPnL = periodPnLMap.get(position.id) ?? { daily: 0, monthly: 0, yearly: 0 };
+              const periodPnL = periodPnLMap.get(position.id);
 
               return (
                 <div
                   key={position.id}
-                  className="bg-white/85 backdrop-blur border border-white/60 rounded-2xl p-4 shadow-[0_10px_30px_rgba(24,24,27,0.05)] hover:shadow-[0_16px_40px_rgba(24,24,27,0.08)] transition-all"
+                  className="bg-white border border-zinc-200 rounded-2xl p-4 shadow-sm hover:border-blue-200 transition-colors"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
                     <Link
                       href={`/positions/${position.id}`}
                       className="flex-1 min-w-0"
@@ -623,44 +564,34 @@ function PositionsPageContent() {
                       <p className="text-sm text-zinc-500">{getAccountName(position.accountId)}</p>
                     </Link>
 
-                    <div className="w-full max-w-[520px] flex items-center justify-end gap-3">
-                      <div className="min-w-0 flex-1 flex flex-col items-end text-right">
+                    <div className="w-full sm:w-1/2 max-w-[520px] flex items-center justify-end gap-3">
+                      <div className="min-w-0 flex-1 flex flex-col sm:items-end items-start sm:text-right">
                         <div className="flex items-center justify-end gap-1.5 mb-0.5">
                           <p className="text-base font-medium text-zinc-900">
                             {position.assetType === 'fund' 
-                              ? formatPrice(position.currentPrice, position.assetType)
+                              ? position.currentPrice.toFixed(4)
                               : formatNativeAmount(position.currentPrice, currency)}
                           </p>
-                          {(() => {
-                            const tierInfo = priceTierMap.get(position.id);
-                            if (!tierInfo) return null;
-                            const meta = DATA_TIER_META[tierInfo.tier];
-                            if (!meta) return null;
-                            return (
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded border ${meta.color}`}>
-                                {meta.label}
-                              </span>
-                            );
-                          })()}
+                          {tier && (
+                            <span className={'text-[10px] px-1.5 py-0.5 rounded border ' + tier.color}>
+                              {tier.label}
+                            </span>
+                          )}
                         </div>
                         <p className="w-full truncate text-[11px] text-zinc-400 leading-5">
                           数量 {position.quantity.toLocaleString('zh-CN')} · 总额 {formatNativeAmount(position.currentPrice * position.quantity, currency)}
                         </p>
-                        <div className={`w-full flex flex-col items-end gap-0.5 text-sm ${pnlColor}`}>
+                        <div className={`w-full flex flex-wrap sm:justify-end gap-2 text-sm ${pnlColor}`}>
                           <span>
                             {pnlAmount >= 0 ? '+' : '-'}{formatDualCurrency(Math.abs(pnlAmount), currency)}
                           </span>
                           <span className="text-xs">({formatPercent(pnlPercent)})</span>
                         </div>
-                        {(() => {
-                          const tierInfo = priceTierMap.get(position.id);
-                          if (!tierInfo?.sourceLabel) return null;
-                          return (
-                            <p className="text-[10px] text-zinc-400 mt-0.5">
-                              {tierInfo.sourceLabel}
-                            </p>
-                          );
-                        })()}
+                        {quote?.source && (
+                          <p className="text-[10px] text-zinc-400 mt-0.5">
+                            {quote.source}{quote.timestamp && ' · '+(Number.isFinite(Date.parse(quote.timestamp)) ? formatBusinessDateTime(quote.timestamp) : quote.timestamp)}
+                          </p>
+                        )}
                       </div>
 
                       {/* Individual refresh button */}
@@ -725,44 +656,18 @@ function PositionsPageContent() {
                   </div>
 
                   {/* Period P&L bar */}
-                  {(periodPnL.daily !== 0 || periodPnL.monthly !== 0 || periodPnL.yearly !== 0) && (
-                    <div className="mt-3 pt-3 border-t border-zinc-100 flex gap-6 text-xs">
-                      <div>
-                        <span className="text-zinc-400">今日 </span>
-                        <span className={`font-medium ${periodPnL.daily >= 0 ? 'text-red-500' : 'text-green-500'}`}>
-                          {formatDualCurrency(Math.abs(periodPnL.daily), 'CNY')}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-400">本月 </span>
-                        <span className={`font-medium ${periodPnL.monthly >= 0 ? 'text-red-500' : 'text-green-500'}`}>
-                          {formatDualCurrency(Math.abs(periodPnL.monthly), 'CNY')}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-zinc-400">今年 </span>
-                        <span className={`font-medium ${periodPnL.yearly >= 0 ? 'text-red-500' : 'text-green-500'}`}>
-                          {formatDualCurrency(Math.abs(periodPnL.yearly), 'CNY')}
-                        </span>
-                      </div>
-                    </div>
-                  )}
+                  {periodPnL && <div className="mt-3 pt-3 border-t border-zinc-100 flex flex-wrap gap-4 text-xs">
+                    {([['今日',periodPnL.daily],['本月',periodPnL.monthly],['今年',periodPnL.yearly]] as const).map(([label,period])=>
+                      <div key={label}><span className="text-zinc-500">{label} </span>
+                        <span className={getPnLColor(period.change)}>{formatDualCurrency(period.change,'CNY')}
+                          {Number.isFinite(period.changePercent) && ' ('+formatPercent(period.changePercent)+')'}</span></div>)}
+                  </div>}
                 </div>
               );
             })}
           </div>
         )}
       </main>
-
-      <button
-        onClick={openAddModal}
-        className="fixed bottom-6 right-6 w-14 h-14 bg-blue-500 hover:bg-blue-400 text-white rounded-full shadow-lg shadow-blue-500/25 flex items-center justify-center transition-all hover:scale-105 active:scale-95"
-        aria-label="添加持仓"
-      >
-        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 4v16m8-8H4" />
-        </svg>
-      </button>
 
       {isModalOpen && (
         <div
@@ -834,7 +739,7 @@ function PositionsPageContent() {
                             : 'bg-zinc-50 border-zinc-300 text-zinc-600 hover:border-zinc-400'
                         }`}
                       >
-                        <span className="text-lg">{config.icon}</span>
+                        <Icon name={config.icon} size={18}/>
                         <span className="text-xs font-medium">{config.label}</span>
                       </button>
                     );
@@ -1004,7 +909,7 @@ function PositionsPageContent() {
                   type="date"
                   value={formData.buyDate}
                   onChange={(e) => setFormData({ ...formData, buyDate: e.target.value })}
-                  max={new Date().toISOString().slice(0, 10)}
+                  max={getBusinessDate()}
                   className="w-full px-3.5 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors cursor-pointer"
                 />
                 <p className="mt-1 text-xs text-zinc-500">

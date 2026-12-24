@@ -1,6 +1,10 @@
 'use client';
 
+import Icon from '@/components/Icon';
+
 import { useState, useMemo } from 'react';
+import { getBusinessDate, ledgerDate } from '@/lib/businessDate';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   XAxis,
@@ -12,12 +16,15 @@ import {
   AreaChart,
 } from 'recharts';
 import { useAppStore } from '@/lib/store';
-import { ASSET_TYPE_CONFIG, type AssetType, type Snapshot, type PositionValue } from '@/types';
+import { ASSET_TYPES, ASSET_TYPE_CONFIG, type AssetType, type Snapshot, type PositionValue } from '@/types';
+import { useValuation } from '@/components/MarketHistory';
+import { historyRate } from '@/lib/marketHistory';
 import { useFxRates } from '@/lib/hooks/useFxRates';
-import { convertToAccountCNY, getEffectiveCurrency } from '@/lib/fx';
+import { holdingsIncludingClosed, quantityAtDate, historicalPrice } from '@/lib/returnEngine';
+import { convertToAccountCNY, getPositionCurrency, rateOf, validRate } from '@/lib/fx';
 import { formatCurrency, formatDualCurrency, formatPercent } from '@/utils/format';
 import { computeCashFlowAdjustedPerformance } from '@/lib/performance';
-import { buildSnapshotAtDate, countMissingMonthEndSnapshots } from '@/lib/monthEndSnapshots';
+import { buildSnapshotAtDate, unrecordedMonthEnds } from '@/lib/monthEndSnapshots';
 import { cleanupAndRebuildData } from '@/lib/auditCleanup';
 
 interface FormData {
@@ -28,38 +35,24 @@ interface FormData {
 export default function SnapshotsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { snapshots, accounts, positions, trades, transfers, priceSnapshots, addSnapshot, deleteSnapshot } = useAppStore();
+  const { accounts, positions, addSnapshot, deleteSnapshot } = useAppStore();
+  const {snapshots,trades,transfers,cashAdjustments,prices:priceSnapshots,history}=useValuation();
   const { rates: fxRates } = useFxRates();
-  const [isModalOpen, setIsModalOpen] = useState(() => searchParams.get('new') === '1');
+  const [isModalOpen, setIsModalOpen] = useState(() => searchParams.get('new') === '1' && accounts.length > 0);
   const [selectedSnapshot, setSelectedSnapshot] = useState<Snapshot | null>(null);
   const [compareSnapshot, setCompareSnapshot] = useState<Snapshot | null>(null);
   const [formData, setFormData] = useState<FormData>({
-    date: new Date().toISOString().slice(0, 10),
+    date: getBusinessDate(),
     note: '',
   });
   const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
   const [cleanupRunning, setCleanupRunning] = useState(false);
 
-  const missingMonthEndCount = useMemo(() => {
-    const startDate = positions.reduce((start, position) => {
-      const candidate = position.buyDate ? position.buyDate.slice(0, 10) : position.createdAt.slice(0, 10);
-      return candidate < start ? candidate : start;
-    }, new Date().toISOString().slice(0, 10));
-
-    return countMissingMonthEndSnapshots(
-      {
-        date: new Date().toISOString().slice(0, 10),
-        accounts,
-        positions,
-        trades,
-        transfers,
-        fxRates,
-        priceSnapshots,
-      },
-      startDate,
-      new Set(snapshots.map((snapshot) => snapshot.date))
-    );
-  }, [accounts, positions, trades, transfers, fxRates, priceSnapshots, snapshots]);
+  const today = getBusinessDate();
+  const availableDates = useMemo(
+    () => unrecordedMonthEnds(positions, snapshots, today).reverse(),
+    [positions, snapshots, today]
+  );
 
   // Calculate current portfolio value
   const currentStats = useMemo(() => {
@@ -74,7 +67,7 @@ export default function SnapshotsPage() {
 
       const accountPositions = positions.filter((p) => p.accountId === account.id);
       const investValue = accountPositions.reduce((sum, p) => {
-        const posCcy = getEffectiveCurrency(p.currency, acctCcy);
+        const posCcy = getPositionCurrency(p.symbol, p.assetType, p.currency, acctCcy);
         return sum + convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', fxRates);
       }, 0);
       totalInvestments += investValue;
@@ -89,7 +82,7 @@ export default function SnapshotsPage() {
       : 0;
 
     // Calculate daily change (from previous snapshot)
-    const prevSnapshot = snapshots[0];
+    const prevSnapshot = snapshots.find(s=>s.date<getBusinessDate());
     const dailyChange = prevSnapshot ? totalValue - prevSnapshot.totalValue : 0;
     const dailyChangePercent = prevSnapshot && prevSnapshot.totalValue > 0
       ? ((totalValue - prevSnapshot.totalValue) / prevSnapshot.totalValue) * 100
@@ -97,7 +90,7 @@ export default function SnapshotsPage() {
 
     // Asset allocation
     const allocationMap = new Map<AssetType, number>();
-    (['stock', 'fund', 'bank_wealth_management', 'bank_cash'] as AssetType[]).forEach((type) => {
+    ASSET_TYPES.forEach((type) => {
       allocationMap.set(type, 0);
     });
 
@@ -105,7 +98,7 @@ export default function SnapshotsPage() {
       const account = accounts.find((a) => a.id === position.accountId);
       if (!account) return;
       const acctCcy = account.currency || 'CNY';
-      const posCcy = getEffectiveCurrency(position.currency, acctCcy);
+      const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
       const value = convertToAccountCNY(position.currentPrice * position.quantity, posCcy, 'CNY', fxRates);
       allocationMap.set(position.assetType, (allocationMap.get(position.assetType) || 0) + value);
     });
@@ -123,7 +116,7 @@ export default function SnapshotsPage() {
       const acctCcy = account.currency || 'CNY';
       const accountPositions = positions.filter((p) => p.accountId === account.id);
       const investValue = accountPositions.reduce((sum, p) => {
-        const posCcy = getEffectiveCurrency(p.currency, acctCcy);
+        const posCcy = getPositionCurrency(p.symbol, p.assetType, p.currency, acctCcy);
         return sum + convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', fxRates);
       }, 0);
       const cashCNY = convertToAccountCNY(account.balance, acctCcy, 'CNY', fxRates);
@@ -141,7 +134,7 @@ export default function SnapshotsPage() {
     const positionValues: PositionValue[] = positions.map((position) => {
       const account = accounts.find((a) => a.id === position.accountId);
       const acctCcy = account?.currency || 'CNY';
-      const posCcy = getEffectiveCurrency(position.currency, acctCcy);
+      const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
       const value = convertToAccountCNY(position.currentPrice * position.quantity, posCcy, 'CNY', fxRates);
       const costBasis = convertToAccountCNY(position.avgCost * position.quantity, posCcy, 'CNY', fxRates);
       const pnl = value - costBasis;
@@ -187,11 +180,58 @@ export default function SnapshotsPage() {
     }));
   }, [snapshots]);
 
+  const [fxInputs,setFxInputs]=useState<Record<string,string>>({});
+  const [priceInputs,setPriceInputs]=useState<Record<string,string>>({});
+  const [confirmed,setConfirmed]=useState(false);
+  function openSnapshot(date = getBusinessDate()) {
+    if (!accounts.length) {
+      router.push('/accounts?new=1');
+      return;
+    }
+    setConfirmed(false);
+    setFxInputs({});
+    setPriceInputs({});
+    setFormData({ date, note: '' });
+    setIsModalOpen(true);
+  }
+  const day=formData.date;
+  const past=!!day && day<getBusinessDate();
+  const previous=snapshots.find(s=>s.date===day && s.dataQuality?.complete!==false);
+  const currencyOf=(p:typeof positions[number])=>getPositionCurrency(p.symbol,p.assetType,p.currency,accounts.find(a=>a.id===p.accountId)?.currency || 'CNY');
+  const held=past ? holdingsIncludingClosed(positions,trades).filter(p=>quantityAtDate(p,trades,day)>0) : positions;
+  const codes=Array.from(new Set([...accounts.map(a=>a.currency),...held.map(currencyOf)])).filter(c=>c!=='CNY');
+  const locked:Record<string,number>={CNY:1};
+  const sources:Record<string,string>={};
+  for (const code of codes) {
+    const value=fxInputs[day+code];
+    const rate=past ? (value?Number(value):previous?.fxToCny?.[code] ?? historyRate(history,code,day)) : rateOf(fxRates,code);
+    if (validRate(rate)) {
+      locked[code]=rate;
+      sources[code]=past ? (value?'手工核对 '+day:previous?.fxSource?.[code] || (previous?.fxToCny?.[code]?'已存快照':'Frankfurter 历史参考汇率')) : fxRates.sources?.[code] || day;
+    }
+  }
+  const missingPrices=past ? [...new Map(held.filter(p=>!historicalPrice(p,day,priceSnapshots)).map(p=>[p.assetType+p.symbol,p])).values()] : [];
+  const quotes=[...priceSnapshots,...missingPrices.map(p=>({symbol:p.symbol,assetType:p.assetType,date:day,
+    price:Number(priceInputs[day+p.assetType+p.symbol]),currency:currencyOf(p),source:'manual'}))];
+  const historical = past ? buildSnapshotAtDate({ date: day, accounts, positions, trades, transfers, fxRates,
+    priceSnapshots:quotes, snapshots, cashAdjustments, historicalFx:locked }) : null;
+  const exposure:Record<string,number>={};
+  for (const a of accounts) exposure[a.currency]=(exposure[a.currency]||0)+a.balance;
+  for (const p of positions) {
+    const code=currencyOf(p);
+    exposure[code]=(exposure[code]||0)+p.currentPrice*p.quantity;
+  }
+  const issues=historical?.dataQuality.issues ?? codes.filter(code=>exposure[code] && !validRate(locked[code])).map(c=>c+' 暂无有效估值汇率，请稍后刷新');
+  const needsReview=past || positions.some(p=> {
+    const quote=priceSnapshots.find(q=>q.symbol===p.symbol && q.date===day);
+    return p.currentPrice<=0 || (quote ? ['estimate','stale','cached'].includes(quote.dataTier || '') : ledgerDate(p.updatedAt)!==day);
+  });
+  const canSave=!!day && day<=getBusinessDate() && !issues.length && (!needsReview || confirmed) &&
+    Number.isFinite(historical?.totalValue ?? currentStats.totalValue);
   const createSnapshot = () => {
-    const today = new Date().toISOString().slice(0, 10);
-    const historical = formData.date < today
-      ? buildSnapshotAtDate({ date: formData.date, accounts, positions, trades, transfers, fxRates, priceSnapshots })
-      : null;
+    if (!canSave) return;
+    const existing = snapshots.find(item => item.date === formData.date);
+    if (existing && !window.confirm('当天已有快照，确认替换这条记录？')) return;
     const values = historical || {
       date: formData.date,
       totalValue: currentStats.totalValue,
@@ -207,7 +247,10 @@ export default function SnapshotsPage() {
       dataQuality: { complete: true, issues: [] },
     };
 
-    addSnapshot({
+    const saveSnapshot = existing ? (data: Parameters<typeof addSnapshot>[0]) => useAppStore.getState().updateSnapshot(existing.id, data) : addSnapshot;
+    saveSnapshot({
+      asOf: past ? undefined : new Date().toISOString(),
+      fxToCny:locked, fxSource:sources, exposure:historical?.exposure ?? exposure,
       date: values.date,
       totalValue: values.totalValue,
       cash: values.cash,
@@ -223,7 +266,8 @@ export default function SnapshotsPage() {
       note: [formData.note, values.dataQuality.complete ? '' : `数据不完整：${values.dataQuality.issues.join('；')}`].filter(Boolean).join('｜') || undefined,
     });
 
-    setFormData({ date: new Date().toISOString().slice(0, 10), note: '' });
+    setConfirmed(false); setFxInputs({}); setPriceInputs({});
+    setFormData({ date: getBusinessDate(), note: '' });
     setIsModalOpen(false);
     if (searchParams.get('new') === '1') {
       router.replace('/snapshots');
@@ -239,10 +283,10 @@ export default function SnapshotsPage() {
         snapshots,
         trades,
         transfers,
-        priceSnapshots,
+        priceSnapshots, cashAdjustments,
         fxRates,
       });
-      setCleanupMessage(`清理完成：脏持仓 ${result.report.dirtyHoldings.length} 条，脏月份 ${result.report.dirtyMonths.length} 条，脏交易 ${result.report.dirtyTrades.length} 条，已重建 ${result.rebuiltSnapshots.length} 条月末快照。`);
+      setCleanupMessage(`检查完成，需核对持仓 ${result.report.dirtyHoldings.length} 条、交易 ${result.report.dirtyTrades.length} 条。按现有资料可估算 ${result.rebuiltSnapshots.length} 个月末的资产。未修改账本。`);
     } finally {
       setCleanupRunning(false);
     }
@@ -267,14 +311,17 @@ export default function SnapshotsPage() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-[radial-gradient(circle_at_top,rgba(59,130,246,0.06),transparent_24%),linear-gradient(to_bottom,#fafafa,#f8fafc)] text-zinc-900">
-      <header className="border-b border-white/60 bg-white/75 backdrop-blur-xl shadow-[0_1px_0_rgba(255,255,255,0.6),0_8px_30px_rgba(24,24,27,0.04)] md:block hidden">
+    <div className="ledger-page">
+      <header>
         <div className="max-w-5xl mx-auto px-4 py-5">
+          <Link href="/accounts?data=1" className="mb-3 inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-blue-700">
+            <span className="rotate-180"><Icon name="right" size={14}/></span>数据管理
+          </Link>
           <div className="flex items-center justify-between gap-4">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">资产记录</h1>
+              <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">资产快照</h1>
               <p className="mt-1 text-sm text-zinc-500">
-                共 {snapshots.length} 条记录 · 月末快照缺失 {missingMonthEndCount} 条
+                已保存 {snapshots.length} 条记录
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -283,10 +330,10 @@ export default function SnapshotsPage() {
                 disabled={cleanupRunning}
                 className="px-4 py-2 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-60"
               >
-                {cleanupRunning ? '清理中...' : '一键清理脏数据'}
+                {cleanupRunning ? '检查中…' : '检查数据'}
               </button>
               <button
-                onClick={() => setIsModalOpen(true)}
+                onClick={() => openSnapshot()}
                 className="flex items-center gap-2 px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg text-sm font-medium transition-colors"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -301,12 +348,23 @@ export default function SnapshotsPage() {
 
       <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-6 space-y-6">
         {cleanupMessage && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
             {cleanupMessage}
           </div>
         )}
+        {accounts.length > 0 && availableDates.length > 0 && (
+          <details className="rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm">
+            <summary className="cursor-pointer font-medium text-blue-800">按月补录<span className="ml-2 text-xs font-normal text-zinc-500">可选</span></summary>
+            <p className="my-3 text-xs leading-5 text-zinc-600">
+              从现有持仓最早的买入日算起，有 {availableDates.length} 个月末未保存资产快照。需要逐月对比时，可选择日期核对后保存。平时无需逐月补齐。
+            </p>
+            <div className="flex max-h-44 flex-wrap gap-2 overflow-y-auto">
+              {availableDates.map(date => <button key={date} className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800 hover:bg-blue-100" onClick={() => openSnapshot(date)}>{date}</button>)}
+            </div>
+          </details>
+        )}
         {/* Current Stats Card */}
-        <div className="bg-white/85 backdrop-blur border border-white/60 rounded-3xl p-6 shadow-[0_10px_30px_rgba(24,24,27,0.05)]">
+        <div className="bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-base font-medium text-zinc-900">当前资产概览</h2>
             <span className="text-xs text-zinc-500">
@@ -354,7 +412,7 @@ export default function SnapshotsPage() {
                       key={alloc.type}
                       className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border ${config.color}`}
                     >
-                      <span>{config.icon}</span>
+                      <Icon name={config.icon} size={15}/>
                       <span className="text-sm font-medium">{config.label}</span>
                       <span className="text-sm">{alloc.percentage.toFixed(1)}%</span>
                     </div>
@@ -374,7 +432,7 @@ export default function SnapshotsPage() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-sm font-medium text-zinc-900">现金流调整后表现</p>
-                <p className="mt-1 text-xs leading-5 text-zinc-500">从快照变化中剔除可识别的外部资金流；内部转账不计入。</p>
+                <p className="mt-1 text-xs leading-5 text-zinc-500">净损益除以期初资产与正净入金之和。内部划转抵销。</p>
               </div>
               <p className="text-lg font-semibold text-blue-700 whitespace-nowrap">
                 {adjustedPerformance?.cumulativeReturnPercent != null
@@ -394,19 +452,19 @@ export default function SnapshotsPage() {
                 <AreaChart data={chartData}>
                   <defs>
                     <linearGradient id="colorValue" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                      <stop offset="5%" stopColor="var(--color-blue-500)" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="var(--color-blue-500)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
-                  <XAxis dataKey="date" stroke="#71717a" fontSize={12} />
-                  <YAxis stroke="#71717a" fontSize={12} tickFormatter={(v) => `¥${(v / 10000).toFixed(0)}w`} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-zinc-200)" />
+                  <XAxis dataKey="date" stroke="var(--color-zinc-500)" fontSize={12} />
+                  <YAxis stroke="var(--color-zinc-500)" fontSize={12} tickFormatter={(v) => `¥${(v / 10000).toFixed(0)}w`} />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#ffffff',
-                      border: '1px solid #e4e4e7',
+                      border: '1px solid var(--color-zinc-200)',
                       borderRadius: '8px',
-                      color: '#18181b',
+                      color: 'var(--color-zinc-900)',
                       boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)',
                     }}
                     formatter={(value) => [formatCurrency(value as number), '资产']}
@@ -414,7 +472,7 @@ export default function SnapshotsPage() {
                   <Area
                     type="monotone"
                     dataKey="value"
-                    stroke="#3b82f6"
+                    stroke="var(--color-blue-500)"
                     strokeWidth={2}
                     fill="url(#colorValue)"
                   />
@@ -433,7 +491,8 @@ export default function SnapshotsPage() {
               </svg>
             </div>
             <h2 className="text-lg font-medium text-zinc-700 mb-1">暂无快照</h2>
-            <p className="text-sm text-zinc-500">点击右上角按钮记录您的第一个快照</p>
+            <p className="text-sm text-zinc-500">{accounts.length ? '保存两个不同日期的资产快照后，就能对比资产变化。' : '先添加账户，再保存资产快照。'}</p>
+            {accounts.length ? <button className="primary mt-5" onClick={() => openSnapshot()}>记录快照</button> : <Link className="primary mt-5" href="/accounts?new=1">添加账户</Link>}
           </div>
         ) : (
           <div className="space-y-2">
@@ -459,7 +518,9 @@ export default function SnapshotsPage() {
               </div>
             )}
 
-            {snapshots.map((snapshot) => {
+            {snapshots.map((record,index) => {
+              const prev=snapshots[index+1];
+              const snapshot={...record,dailyChange:prev?record.totalValue-prev.totalValue:0,dailyChangePercent:prev?.totalValue?(record.totalValue/prev.totalValue-1)*100:0};
               const comparison = getComparison(snapshot);
               const dailyColor = snapshot.dailyChange >= 0 ? 'text-red-500' : 'text-green-600';
 
@@ -499,7 +560,7 @@ export default function SnapshotsPage() {
                         {formatDualCurrency(snapshot.totalValue, 'CNY')}
                       </p>
                       <div className={`flex items-center justify-end gap-2 text-sm ${dailyColor}`}>
-                        <span>{snapshot.dailyChange >= 0 ? '+' : ''}{formatCurrency(snapshot.dailyChange)}</span>
+                        <span className="text-xs">较上次</span><span>{snapshot.dailyChange >= 0 ? '+' : ''}{formatCurrency(snapshot.dailyChange)}</span>
                         <span className="text-xs">({formatPercent(snapshot.dailyChangePercent)})</span>
                       </div>
                     </div>
@@ -508,6 +569,7 @@ export default function SnapshotsPage() {
                   {/* Expanded details */}
                   {selectedSnapshot?.id === snapshot.id && (
                     <div className="mt-4 pt-4 border-t border-zinc-200 space-y-4">
+                      {Object.entries(snapshot.fxToCny ?? {}).filter(([code])=>code!=='CNY').map(([code,r])=><p key={code} className="text-xs text-zinc-500">{code} × {r.toFixed(6)} · {snapshot.fxSource?.[code]}</p>)}
                       {/* Comparison */}
                       {comparison && (
                         <div className="p-3 bg-zinc-50 rounded-lg">
@@ -518,20 +580,20 @@ export default function SnapshotsPage() {
                             <div>
                               <span className="text-zinc-500">资产变化</span>
                               <p className={`font-medium ${comparison.valueChange >= 0 ? 'text-red-500' : 'text-green-600'}`}>
-                                {comparison.valueChange >= 0 ? '+' : ''}{formatDualCurrency(Math.abs(comparison.valueChange), 'CNY')}
+                                {comparison.valueChange >= 0 ? '+' : ''}{formatDualCurrency(comparison.valueChange, 'CNY')}
                                 <span className="text-xs ml-1">({formatPercent(comparison.valueChangePercent)})</span>
                               </p>
                             </div>
                             <div>
                               <span className="text-zinc-500">持仓变化</span>
                               <p className={`font-medium ${comparison.investChange >= 0 ? 'text-red-500' : 'text-green-600'}`}>
-                                {comparison.investChange >= 0 ? '+' : ''}{formatDualCurrency(Math.abs(comparison.investChange), 'CNY')}
+                                {comparison.investChange >= 0 ? '+' : ''}{formatDualCurrency(comparison.investChange, 'CNY')}
                               </p>
                             </div>
                             <div>
                               <span className="text-zinc-500">现金变化</span>
                               <p className={`font-medium ${comparison.cashChange >= 0 ? 'text-red-500' : 'text-green-600'}`}>
-                                {comparison.cashChange >= 0 ? '+' : ''}{formatDualCurrency(Math.abs(comparison.cashChange), 'CNY')}
+                                {comparison.cashChange >= 0 ? '+' : ''}{formatDualCurrency(comparison.cashChange, 'CNY')}
                               </p>
                             </div>
                           </div>
@@ -549,7 +611,7 @@ export default function SnapshotsPage() {
                                 key={alloc.type}
                                 className={`flex items-center gap-1.5 px-2 py-1 rounded border ${config.color}`}
                               >
-                                <span className="text-xs">{config.icon}</span>
+                                <Icon name={config.icon} size={15}/>
                                 <span className="text-xs">{config.label}</span>
                                 <span className="text-xs font-medium">{alloc.percentage.toFixed(1)}%</span>
                               </div>
@@ -585,14 +647,14 @@ export default function SnapshotsPage() {
                                 <div key={pv.positionId} className="flex items-center justify-between text-sm py-1.5 border-b border-zinc-100 last:border-0">
                                   <div className="flex items-center gap-2">
                                     <span className={`text-xs px-1.5 py-0.5 rounded border ${config.color}`}>
-                                      {config.icon} {pv.symbol}
+                                      {pv.symbol}
                                     </span>
                                     <span className="text-zinc-700">{pv.name}</span>
                                   </div>
                                   <div className="flex items-center gap-4 text-zinc-500">
                                     <span>{pv.quantity}</span>
                                     <span className={pv.pnl >= 0 ? 'text-red-500' : 'text-green-600'}>
-                                      {pv.pnl >= 0 ? '+' : ''}{formatDualCurrency(Math.abs(pv.pnl), 'CNY')}
+                                      {pv.pnl >= 0 ? '+' : ''}{formatDualCurrency(pv.pnl, 'CNY')}
                                     </span>
                                   </div>
                                 </div>
@@ -635,14 +697,14 @@ export default function SnapshotsPage() {
           onClick={() => setIsModalOpen(false)}
         >
           <div
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-zinc-200 rounded-2xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800">
-              <h2 className="text-lg font-semibold text-zinc-100">记录快照</h2>
+            <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-200">
+              <h2 className="text-lg font-semibold text-zinc-900">记录快照</h2>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -652,19 +714,19 @@ export default function SnapshotsPage() {
 
             <div className="p-5 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-zinc-300 mb-1.5">
+                <label className="block text-sm font-medium text-zinc-700 mb-1.5">
                   快照日期
                 </label>
                 <input
-                  type="date"
+                  type="date" max={getBusinessDate()}
                   value={formData.date}
-                  onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-zinc-800/50 border border-zinc-700 rounded-lg text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-colors"
+                  onChange={(e) => {setConfirmed(false);setFormData({ ...formData, date: e.target.value })}}
+                  className="w-full px-3.5 py-2.5 bg-zinc-100/50 border border-zinc-300 rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-colors"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-zinc-300 mb-1.5">
+                <label className="block text-sm font-medium text-zinc-700 mb-1.5">
                   备注 (可选)
                 </label>
                 <input
@@ -672,23 +734,35 @@ export default function SnapshotsPage() {
                   value={formData.note}
                   onChange={(e) => setFormData({ ...formData, note: e.target.value })}
                   placeholder="例如：月底总结、年中盘点"
-                  className="w-full px-3.5 py-2.5 bg-zinc-800/50 border border-zinc-700 rounded-lg text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-colors"
+                  className="w-full px-3.5 py-2.5 bg-zinc-100/50 border border-zinc-300 rounded-lg text-zinc-900 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-colors"
                 />
               </div>
 
+              {codes.map(code=><label key={code} className="block text-sm">1 {code} 折合人民币
+                {past ? <input type="number" step="any" min="0" placeholder={locked[code]?.toString() || '填写该日汇率'} className="mt-1 w-full rounded-lg border p-2"
+                  value={fxInputs[day+code] ?? ''} onChange={e=>{setConfirmed(false);setFxInputs({...fxInputs,[day+code]:e.target.value})}}/>
+                  : <span className="ml-2 text-blue-700">{locked[code]?.toFixed(6) || '—'} {sources[code]}</span>}
+              </label>)}
+              {missingPrices.map(p=><label className="block text-sm" key={p.assetType+p.symbol}>{p.name} · {day} 收盘价（{currencyOf(p)}）
+                <input type="number" min="0" step="any" className="mt-1 w-full rounded-lg border p-2" value={priceInputs[day+p.assetType+p.symbol] ?? ''}
+                  onChange={e=>{setConfirmed(false);setPriceInputs({...priceInputs,[day+p.assetType+p.symbol]:e.target.value})}}/>
+              </label>)}
+              {issues.length>0 && <p role="alert" className="text-sm text-amber-700">{issues.join('、')}</p>}
+              {needsReview && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>我已核对估值日的余额、持仓和价格</label>}
               {/* Preview */}
               <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-lg space-y-2">
                 <p className="text-sm text-zinc-500">快照预览</p>
+                {historical && <p className="text-xs text-amber-700">历史回补按当日估值，缺项需补齐后保存。</p>}
                 <div className="flex items-center justify-between">
                   <span className="text-zinc-500">总资产</span>
                   <span className="text-lg font-semibold text-zinc-900">
-                    {formatDualCurrency(currentStats.totalValue, 'CNY')}
+                    {formatDualCurrency(historical?.totalValue ?? currentStats.totalValue, 'CNY')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-zinc-500">持仓 + 现金</span>
                   <span className="text-zinc-700">
-                    {formatDualCurrency(currentStats.totalInvestments, 'CNY')} + {formatDualCurrency(currentStats.totalCash, 'CNY')}
+                    {formatDualCurrency(historical?.investments ?? currentStats.totalInvestments, 'CNY')} + {formatDualCurrency(historical?.cash ?? currentStats.totalCash, 'CNY')}
                   </span>
                 </div>
               </div>
@@ -702,8 +776,8 @@ export default function SnapshotsPage() {
                 取消
               </button>
               <button
-                onClick={createSnapshot}
-                className="flex-1 px-4 py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-lg font-medium transition-colors"
+                onClick={createSnapshot} disabled={!canSave}
+                className="flex-1 px-4 py-2.5 disabled:opacity-40 bg-blue-500 hover:bg-blue-600 text-white rounded-lg font-medium transition-colors"
               >
                 保存快照
               </button>

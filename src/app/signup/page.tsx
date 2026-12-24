@@ -2,11 +2,9 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useAppStore } from '@/lib/store';
 import AuthCard, { FormError, inputClass, buttonClass } from '@/components/AuthCard';
 
 export default function RegisterPage() {
-  const loadFromCloud = useAppStore((s) => s.loadFromCloud);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,8 +26,8 @@ export default function RegisterPage() {
       setError('两次输入的密码不一致');
       return;
     }
-    if (password.length < 6) {
-      setError('密码至少 6 个字符');
+    if (password.length < 8) {
+      setError('密码至少 8 个字符');
       return;
     }
 
@@ -50,14 +48,9 @@ export default function RegisterPage() {
         return;
       }
 
-      // 关闭邮箱确认时，服务端会写入会话 Cookie，刷新后即可登录。
+      // 完整重载，让根布局重新读取新会话和对应账本。
       if (result.hasSession) {
-        try {
-          await loadFromCloud();
-        } catch {
-          // 云同步失败不阻塞首次登录。
-        }
-        window.location.href = '/';
+        window.location.replace('/');
         return;
       }
 
@@ -104,7 +97,7 @@ export default function RegisterPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-zinc-700 mb-1.5">密码（至少 6 位）</label>
+            <label className="block text-sm font-medium text-zinc-700 mb-1.5">密码（至少 8 位）</label>
             <input
               type="password"
               value={password}

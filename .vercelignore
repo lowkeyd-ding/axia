@@ -1,0 +1,14 @@
+.env*
+.axia-private/
+backups/
+*.dump
+*.app/
+.git/
+out/
+*.tsbuildinfo
+.next/
+node_modules/
+*.log
+.DS_Store
+*.pem
+*.key

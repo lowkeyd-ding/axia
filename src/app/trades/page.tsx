@@ -1,22 +1,21 @@
 'use client';
 
+import Icon from '@/components/Icon';
+
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { getBusinessDate, ledgerDate, localDateTimeInput } from '@/lib/businessDate';
+import { useFxRates } from '@/lib/hooks/useFxRates';
+import { historicRate } from '@/lib/returnEngine';
+import { inferCurrencyFromSymbol, rateOf, validRate } from '@/lib/fx';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbolLookup';
-import type { Account, AssetType, CashAdjustmentCategory } from '@/types';
-import { ASSET_TYPE_CONFIG } from '@/types';
+import type { AssetType, CashAdjustmentCategory } from '@/types';
+import { ACCOUNT_TYPE_LABELS, ASSET_TYPES, ASSET_TYPE_CONFIG, isBankProduct } from '@/types';
 import { formatFeeDisplay, tradeCashWithFees } from '@/lib/tradeFees';
 import { formatCurrency } from '@/utils/format';
 
-const ACCOUNT_TYPE_LABELS: Record<Account['type'], string> = {
-  bank: '银行',
-  securities: '证券',
-  fund: '基金',
-  other: '其他',
-};
-
-const ASSET_TYPES: AssetType[] = ['stock', 'fund', 'bank_wealth_management', 'bank_cash'];
 const ADJUSTMENT_LABELS: Record<CashAdjustmentCategory, string> = { dividend: '股息', interest: '利息', tax: '税费', fee: '其他费用' };
 
 interface FormData {
@@ -27,6 +26,7 @@ interface FormData {
   type: 'buy' | 'sell';
   quantity: string;
   price: string;
+  settlement?: string;
   fees: string;
   executedAt: string;
 }
@@ -40,18 +40,19 @@ const initialFormData: FormData = {
   quantity: '',
   price: '',
   fees: '0',
-  executedAt: new Date().toISOString().slice(0, 16),
+  executedAt: localDateTimeInput(),
 };
 
 export default function TradesPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { trades, accounts, positions, cashAdjustments, executeTrade, updateTrade, deleteTrade, addCashAdjustment, deleteCashAdjustment } = useAppStore();
+  const { trades, accounts, positions, snapshots, cashAdjustments, executeTrade, updateTrade, deleteTrade, addCashAdjustment, deleteCashAdjustment } = useAppStore();
+  const { rates } = useFxRates();
   const startWithNewTrade = searchParams.get('new') === '1';
   const [isModalOpen, setIsModalOpen] = useState(() => startWithNewTrade && accounts.length > 0);
   const [editingTradeId, setEditingTradeId] = useState<string | null>(null);
   const [formData, setFormData] = useState<FormData>(() => startWithNewTrade && accounts.length > 0
-    ? { ...initialFormData, accountId: accounts[0].id }
+    ? { ...initialFormData, executedAt: localDateTimeInput(), accountId: accounts[0].id }
     : initialFormData);
   const [errors, setErrors] = useState<Partial<Record<keyof FormData, string>>>({});
   const [symbolSuggestions, setSymbolSuggestions] = useState<SymbolInfo[]>([]);
@@ -65,7 +66,7 @@ export default function TradesPage() {
   const [historyPeriod, setHistoryPeriod] = useState<'all' | '30d' | '90d' | 'year'>('all');
   const [historySort, setHistorySort] = useState<'newest' | 'oldest'>('newest');
   const [isAdjustmentOpen, setIsAdjustmentOpen] = useState(false);
-  const [adjustmentForm, setAdjustmentForm] = useState({ accountId: '', category: 'dividend' as CashAdjustmentCategory, amount: '', symbol: '', note: '', occurredAt: new Date().toISOString().slice(0, 16) });
+  const [adjustmentForm, setAdjustmentForm] = useState({ accountId: '', category: 'dividend' as CashAdjustmentCategory, amount: '', symbol: '', note: '', occurredAt: localDateTimeInput() });
   const suggestionRef = useRef<HTMLDivElement>(null);
 
   // Close suggestions when clicking outside
@@ -177,6 +178,14 @@ export default function TradesPage() {
       newErrors.price = '请输入有效的价格';
     if (parseFloat(formData.fees) < 0)
       newErrors.fees = '手续费不能为负数';
+    const stockCurrency = inferCurrencyFromSymbol(formData.symbol);
+    if (southbound && (!validRate(Number(formData.settlement)) || Number(formData.settlement)<0.01)) {
+      newErrors.settlement = '请填写交割单中的人民币成交额（不含费用）';
+    }
+    if (!southbound && formData.assetType === 'stock' && formData.symbol && stockCurrency !== getAccountCurrency(formData.accountId)) {
+      newErrors.accountId = `请使用 ${stockCurrency} 账户记录该交易，避免按错误币种扣款。`;
+    }
+    if (Date.parse(formData.executedAt)>Date.now()) newErrors.executedAt = '成交时间不能晚于现在';
     if (!formData.executedAt) newErrors.executedAt = '请选择交易时间';
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -190,6 +199,9 @@ export default function TradesPage() {
     const fees = parseFloat(formData.fees || '0');
     const total = quantity * price;
     const currency = getAccountCurrency(formData.accountId);
+    const settlementCny = southbound ? Number(formData.settlement) : undefined;
+    const fxToCny = ledgerDate(new Date(formData.executedAt).toISOString()) === getBusinessDate() && validRate(rateOf(rates,currency))
+      ? rateOf(rates,currency) : undefined;
 
     if (editingTradeId) {
       const result = updateTrade(editingTradeId, {
@@ -201,7 +213,7 @@ export default function TradesPage() {
         quantity,
         price,
         total,
-        fees,
+        fees, settlementCny, fxToCny,
         executedAt: new Date(formData.executedAt).toISOString(),
       });
       if (result.success) {
@@ -214,7 +226,7 @@ export default function TradesPage() {
     }
 
     // Calculate preview
-    const previewTotal = total + fees;
+    const previewTotal = (settlementCny ?? total) + fees;
 
     if (formData.type === 'buy') {
       const balance = getAccountBalance(formData.accountId);
@@ -239,7 +251,7 @@ export default function TradesPage() {
       quantity,
       price,
       total,
-      fees,
+      fees, settlementCny, fxToCny,
       executedAt: new Date(formData.executedAt).toISOString(),
     };
     const result = editingTradeId
@@ -248,12 +260,7 @@ export default function TradesPage() {
 
     if (result.success) {
       setTradeResult({ success: true, message: editingTradeId ? '交易记录已更新！' : `${formData.type === 'buy' ? '买入' : '卖出'}成功！` });
-      setEditingTradeId(null);
-      setFormData(initialFormData);
-      setErrors({});
-      setSymbolSuggestions([]);
-      setShowSuggestions(false);
-      setIsModalOpen(false);
+      handleClose();
     } else {
       setTradeResult({ success: false, message: result.error || '交易失败' });
     }
@@ -281,8 +288,9 @@ export default function TradesPage() {
       type: trade.type,
       quantity: String(trade.quantity),
       price: String(trade.price),
+      settlement: trade.settlementCny?.toString(),
       fees: String(trade.fees ?? 0),
-      executedAt: new Date(trade.executedAt).toISOString().slice(0, 16),
+      executedAt: localDateTimeInput(new Date(trade.executedAt)),
     });
     setErrors({});
     setIsModalOpen(true);
@@ -302,19 +310,18 @@ export default function TradesPage() {
       return;
     }
     setEditingTradeId(null);
-    setFormData({ ...initialFormData, accountId: accounts[0].id, type });
+    setFormData({ ...initialFormData, executedAt: localDateTimeInput(), accountId: accounts[0].id, type });
     setIsModalOpen(true);
   };
 
-  const isBankProduct = (type: AssetType) =>
-    type === 'bank_wealth_management' || type === 'bank_cash';
 
   const currency = formData.accountId ? getAccountCurrency(formData.accountId) : 'CNY';
   const balance = formData.accountId ? getAccountBalance(formData.accountId) : 0;
   const availableQuantity = formData.accountId && formData.symbol
     ? getPositionQuantity(formData.accountId, formData.symbol, formData.assetType)
     : 0;
-  const calculatedTotal = (parseFloat(formData.quantity) || 0) * (parseFloat(formData.price) || 0);
+  const southbound = currency==='CNY' && formData.assetType==='stock' && inferCurrencyFromSymbol(formData.symbol)==='HKD';
+  const calculatedTotal = southbound ? Number(formData.settlement) : (parseFloat(formData.quantity) || 0) * (parseFloat(formData.price) || 0);
   const calculatedFees = parseFloat(formData.fees) || 0;
 
   const filteredTrades = useMemo(() => {
@@ -338,13 +345,15 @@ export default function TradesPage() {
       });
   }, [trades, historyType, historyAccountId, historyPeriod, historyQuery, historySort]);
 
-  const historySummary = useMemo(() => filteredTrades.reduce((summary, trade) => {
-    summary.notional += trade.total;
-    summary.fees += Number.isFinite(trade.fees) ? trade.fees : 0;
+  const historySummary = filteredTrades.reduce((summary, trade) => {
+    const currency = accounts.find(account => account.id === trade.accountId)?.currency || 'CNY';
+    const rate=historicRate(currency,ledgerDate(trade.executedAt),snapshots,trade.fxToCny);
+    summary.notional += (trade.settlementCny ?? trade.total) * rate;
+    summary.fees += trade.fees ? trade.fees * rate : 0;
     if (trade.type === 'buy') summary.buyCount += 1;
     else summary.sellCount += 1;
     return summary;
-  }, { notional: 0, fees: 0, buyCount: 0, sellCount: 0 }), [filteredTrades]);
+  }, { notional: 0, fees: 0, buyCount: 0, sellCount: 0 });
 
   const hasHistoryFilters = historyQuery || historyType !== 'all' || historyAccountId !== 'all' || historyPeriod !== 'all';
   const clearHistoryFilters = () => {
@@ -359,7 +368,7 @@ export default function TradesPage() {
       setTradeResult({ success: false, message: '请先添加账户' });
       return;
     }
-    setAdjustmentForm({ accountId: accounts[0].id, category: 'dividend', amount: '', symbol: '', note: '', occurredAt: new Date().toISOString().slice(0, 16) });
+    setAdjustmentForm({ accountId: accounts[0].id, category: 'dividend', amount: '', symbol: '', note: '', occurredAt: localDateTimeInput() });
     setIsAdjustmentOpen(true);
   };
 
@@ -370,14 +379,16 @@ export default function TradesPage() {
       setTradeResult({ success: false, message: '请完整填写账户、金额和日期' });
       return;
     }
-    const result = addCashAdjustment({ accountId: account.id, category: adjustmentForm.category, amount, currency: account.currency, symbol: adjustmentForm.symbol.trim().toUpperCase() || undefined, note: adjustmentForm.note.trim() || undefined, occurredAt: new Date(adjustmentForm.occurredAt).toISOString() });
+    const rate = rateOf(rates, account.currency);
+    const fxToCny = ledgerDate(new Date(adjustmentForm.occurredAt).toISOString()) === getBusinessDate() && validRate(rate) ? rate : undefined;
+    const result = addCashAdjustment({ fxToCny, accountId: account.id, category: adjustmentForm.category, amount, currency: account.currency, symbol: adjustmentForm.symbol.trim().toUpperCase() || undefined, note: adjustmentForm.note.trim() || undefined, occurredAt: new Date(adjustmentForm.occurredAt).toISOString() });
     setTradeResult(result.success ? { success: true, message: '收益或费用已记录' } : { success: false, message: result.error || '记录失败' });
     if (result.success) setIsAdjustmentOpen(false);
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-zinc-50 text-zinc-900">
-      <header className="sticky top-0 z-10 bg-white/80 backdrop-blur-md border-b border-zinc-200 shadow-sm">
+    <div className="ledger-page">
+      <header>
         <div className="max-w-4xl mx-auto px-4 py-5">
           <div className="flex items-center justify-between">
             <div>
@@ -387,7 +398,7 @@ export default function TradesPage() {
               </p>
             </div>
             <div className="flex gap-2">
-              <button onClick={openAdjustment} className="px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-lg text-sm font-medium">收益/费用</button>
+              <button onClick={openAdjustment} className="px-4 py-2 bg-white hover:bg-blue-50 text-zinc-700 border border-zinc-300 rounded-lg text-sm font-medium">收益/费用</button>
               <button
                 onClick={() => openAddModal('buy')}
                 className="flex items-center gap-2 px-4 py-2 bg-blue-100 hover:bg-blue-200 text-blue-600 border border-blue-200 rounded-lg text-sm font-medium transition-colors"
@@ -413,7 +424,7 @@ export default function TradesPage() {
 
       {/* Result Toast */}
       {tradeResult && (
-        <div className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-3 rounded-lg shadow-xl ${
+        <div className={`fixed top-20 left-1/2 -translate-x-1/2 z-[60] px-4 py-3 rounded-lg shadow-xl ${
           tradeResult.success
             ? 'bg-blue-500/90 text-white'
             : 'bg-red-500/90 text-white'
@@ -440,7 +451,7 @@ export default function TradesPage() {
             <div className="mt-3 divide-y divide-zinc-100">
               {cashAdjustments.slice(0, 8).map((item) => {
                 const income = item.category === 'dividend' || item.category === 'interest';
-                return <div key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm"><div><p className="font-medium text-zinc-800">{ADJUSTMENT_LABELS[item.category]}{item.symbol ? ` · ${item.symbol}` : ''}</p><p className="text-xs text-zinc-500">{new Date(item.occurredAt).toLocaleDateString('zh-CN')} · {accounts.find((account) => account.id === item.accountId)?.name || '未知账户'}</p></div><div className="flex items-center gap-3"><span className={income ? 'text-red-500' : 'text-green-600'}>{income ? '+' : '-'}{formatCurrency(item.amount, item.currency)}</span><button onClick={() => { if (window.confirm('确定删除并回滚这条记录吗？')) deleteCashAdjustment(item.id); }} className="text-xs text-zinc-400 hover:text-red-500">删除</button></div></div>;
+                return <div key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm"><div><p className="font-medium text-zinc-800">{ADJUSTMENT_LABELS[item.category]}{item.symbol ? ` · ${item.symbol}` : ''}</p><p className="text-xs text-zinc-500">{new Date(item.occurredAt).toLocaleDateString('zh-CN')} · {accounts.find((account) => account.id === item.accountId)?.name || '未知账户'}</p></div><div className="flex items-center gap-3"><span className={income ? 'text-red-500' : 'text-zinc-800'}>{income ? '+' : '-'}{formatCurrency(item.amount, item.currency)}</span><button onClick={() => { if (window.confirm('确定删除并回滚这条记录吗？')) deleteCashAdjustment(item.id); }} className="text-xs text-zinc-400 hover:text-red-500">删除</button></div></div>;
               })}
             </div>
           </section>
@@ -457,11 +468,11 @@ export default function TradesPage() {
                 <div className="rounded-xl bg-zinc-50 px-3 py-2"><p className="text-xs text-zinc-400">结果</p><p className="mt-1 text-sm font-semibold text-zinc-800">{filteredTrades.length} 笔</p></div>
                 <div className="rounded-xl bg-blue-50 px-3 py-2"><p className="text-xs text-blue-500">买入</p><p className="mt-1 text-sm font-semibold text-blue-700">{historySummary.buyCount} 笔</p></div>
                 <div className="rounded-xl bg-red-50 px-3 py-2"><p className="text-xs text-red-400">卖出</p><p className="mt-1 text-sm font-semibold text-red-600">{historySummary.sellCount} 笔</p></div>
-                <div className="rounded-xl bg-amber-50 px-3 py-2"><p className="text-xs text-amber-500">已记录费用</p><p className="mt-1 text-sm font-semibold text-amber-700">{formatCurrency(historySummary.fees)}</p></div>
+                <div className="rounded-xl bg-zinc-50 px-3 py-2"><p className="text-xs text-zinc-500">已记录费用</p><p className="mt-1 text-sm font-semibold text-zinc-700">{formatCurrency(historySummary.fees)}</p></div>
               </div>
             </div>
-            <div className="mt-5 grid gap-3 md:grid-cols-2 lg:grid-cols-6">
-              <input value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} placeholder="搜索名称或代码" className="rounded-xl border border-zinc-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 lg:col-span-2" />
+            <div className="mt-5 grid gap-3 grid-cols-2 lg:grid-cols-6">
+              <input value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} placeholder="搜索名称或代码" className="rounded-xl border border-zinc-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 col-span-2" />
               <select value={historyType} onChange={(event) => setHistoryType(event.target.value as typeof historyType)} className="rounded-xl border border-zinc-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500">
                 <option value="all">全部方向</option><option value="buy">买入</option><option value="sell">卖出</option>
               </select>
@@ -496,7 +507,8 @@ export default function TradesPage() {
               </svg>
             </div>
             <h2 className="text-lg font-medium text-zinc-700 mb-1">暂无交易记录</h2>
-            <p className="text-sm text-zinc-500">点击上方按钮记录您的第一笔交易</p>
+            <p className="text-sm text-zinc-500">{accounts.length ? '记录买卖后，持仓和现金余额会自动更新。' : '先添加账户并填写可用余额，再记录交易。'}</p>
+            {accounts.length ? <button className="primary mt-5" onClick={() => openAddModal('buy')}>记录买入</button> : <Link href="/accounts?new=1" className="primary mt-5">添加账户</Link>}
           </div>
         ) : filteredTrades.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-300 bg-white py-16 text-center">
@@ -543,13 +555,13 @@ export default function TradesPage() {
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-500">
                         <span>{formatDate(trade.executedAt)}</span>
                         <span className="text-zinc-400">|</span>
-                        <span>{trade.quantity} @ {formatCurrency(trade.price, getAccountCurrency(trade.accountId))}</span>
+                        <span>{trade.quantity} @ {formatCurrency(trade.price, trade.settlementCny!=null?'HKD':currency)}</span>
                       </div>
                     </div>
 
                     <div className="text-right ml-4 space-y-0.5">
                       <p className={`text-base font-medium ${isBuy ? 'text-blue-600' : 'text-red-500'}`}>
-                        {isBuy ? '买入' : '卖出'} · {formatCurrency(trade.total, currency)}
+                        {isBuy ? '买入' : '卖出'} · {formatCurrency(trade.settlementCny ?? trade.total, currency)}
                       </p>
                       <p className="text-xs text-zinc-500">
                         已记录费用：{feeDisplay.amount != null && feeDisplay.amount > 0 ? formatCurrency(feeDisplay.amount, currency) : feeDisplay.label}
@@ -605,7 +617,7 @@ export default function TradesPage() {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setFormData({ ...formData, type: 'buy' })}
+                  onClick={() => setFormData({ ...formData, settlement:'', type: 'buy' })}
                   className={`flex-1 py-2.5 rounded-lg font-medium transition-colors ${
                     formData.type === 'buy'
                       ? 'bg-blue-500 text-white'
@@ -616,7 +628,7 @@ export default function TradesPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFormData({ ...formData, type: 'sell' })}
+                  onClick={() => setFormData({ ...formData, settlement:'', type: 'sell' })}
                   className={`flex-1 py-2.5 rounded-lg font-medium transition-colors ${
                     formData.type === 'sell'
                       ? 'bg-red-500 text-white'
@@ -634,7 +646,7 @@ export default function TradesPage() {
                 </label>
                 <select
                   value={formData.accountId}
-                  onChange={(e) => setFormData({ ...formData, accountId: e.target.value })}
+                  onChange={(e) => setFormData({ ...formData, settlement:'', accountId: e.target.value })}
                   className={`w-full px-3.5 py-2.5 bg-white border rounded-lg text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors cursor-pointer ${
                     errors.accountId ? 'border-red-500' : 'border-zinc-300'
                   }`}
@@ -716,7 +728,7 @@ export default function TradesPage() {
                             : 'bg-zinc-50 border-zinc-300 text-zinc-600 hover:border-zinc-400'
                         }`}
                       >
-                        <span>{config.icon}</span>
+                        <Icon name={config.icon} size={18}/>
                         <span className="font-medium">{config.label}</span>
                       </button>
                     );
@@ -734,7 +746,7 @@ export default function TradesPage() {
                   value={formData.symbol}
                   onChange={(e) => {
                     const value = e.target.value.toUpperCase();
-                    setFormData({ ...formData, symbol: value });
+                    setFormData({ ...formData, settlement:'', symbol: value });
                     handleSymbolSearch(value);
                   }}
                   onFocus={() => {
@@ -846,7 +858,7 @@ export default function TradesPage() {
                   placeholder="未填写"
                   className="w-full px-3.5 py-2.5 bg-white border border-zinc-300 rounded-lg text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
                 />
-                <p className="mt-1.5 text-xs text-zinc-500">请按实际账单填写；未填写时不会自动估算。无法区分费用类型时统一记录为已记录费用。</p>
+                <p className="mt-1.5 text-xs text-zinc-500">买入费用计入持仓成本，卖出费用从收入中扣除。请按交割单填写。</p>
               </div>
 
               {/* Trade Time */}
@@ -868,7 +880,16 @@ export default function TradesPage() {
               </div>
 
               {/* Summary */}
-              {formData.quantity && formData.price && (
+              {southbound && <div className="rounded-xl bg-blue-50 p-4 text-sm">
+                <label>港股通 · 人民币结算金额（不含费用）
+                  <input type="number" min="0.01" step="0.01" className="mt-2 block w-full rounded-lg border border-blue-200 bg-white p-3"
+                    placeholder="按交割单填写" value={formData.settlement ?? ''}
+                    onChange={e=>setFormData({...formData,settlement:e.target.value})}/>
+                </label>
+                <p className="mt-2 text-xs text-zinc-600">成交单价填港元，结算金额和费用填人民币。{Number(formData.quantity)*Number(formData.price)>0 && Number(formData.settlement)>0 && '实际汇率 '+(Number(formData.settlement)/(Number(formData.quantity)*Number(formData.price))).toFixed(6)}</p>
+                {errors.settlement && <p className="text-red-600">{errors.settlement}</p>}
+              </div>}
+              {formData.quantity && formData.price && (!southbound || formData.settlement) && (
                 <div className="p-4 bg-zinc-50 border border-zinc-200 rounded-lg space-y-2">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-zinc-500">交易金额</span>
@@ -883,7 +904,7 @@ export default function TradesPage() {
                     <span className={`font-semibold ${
                       formData.type === 'buy' ? 'text-blue-600' : 'text-red-500'
                     }`}>
-                      {formData.type === 'buy' ? '-' : '+'}{formatCurrency(calculatedTotal + calculatedFees, currency)}
+                      {formatCurrency((formData.type === 'buy' ? -calculatedTotal : calculatedTotal) - calculatedFees, currency, { showSign:true })}
                     </span>
                   </div>
                 </div>

@@ -1,3 +1,6 @@
+import {maxRows,validateImport,type Draft,type Opening} from './positionImport';
+import {rateOf,validRate,type FxRates} from './fx';
+import { purchaseCost,lotCostPrice } from './tradeFees';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { v4 as uuidv4 } from 'uuid';
@@ -15,7 +18,7 @@ import {
   CashAdjustment,
 } from '@/types';
 import { advanceSyncMeta, syncToCloud as cloudSyncToCloud, loadFromCloud as cloudLoadFromCloud, type CloudSyncMeta } from './sync';
-import { getBusinessDate, getBusinessMonth, getBusinessYear } from './businessDate';
+import { getBusinessDate } from './businessDate';
 import { createCashEvent, type EconomicEvent } from '@/lib/domain/events';
 import { createMoney } from '@/lib/domain/money';
 import { createQuantity } from '@/lib/domain/quantity';
@@ -37,56 +40,15 @@ export function clearSyncTimer() {
   }
 }
 
-// 加载云端数据并更新 store
-async function loadFromCloudData() {
-  console.log('[CloudSync] Attempting to load from cloud...');
-  try {
-    const cloudData = await cloudLoadFromCloud();
-    if (cloudData) {
-      const local = useAppStore.getState();
-      const cloudChanged = Boolean(cloudData.updatedAt && local._lastCloudUpdatedAt && cloudData.updatedAt !== local._lastCloudUpdatedAt);
-      if (local._hasUnsyncedChanges && cloudChanged) {
-        useAppStore.setState({ _syncStatus: 'conflict', _syncError: '云端和本地都有新改动，请选择保留版本。', _pendingCloudData: cloudData.data, _pendingCloudUpdatedAt: cloudData.updatedAt, _pendingCloudMeta: cloudData.meta || null });
-        return;
-      }
-      console.log('[CloudSync] Found cloud data, updating store');
-      const payload = cloudData.data;
-      useAppStore.setState({
-        accounts: payload.accounts || [], positions: payload.positions || [], snapshots: payload.snapshots || [], trades: payload.trades || [],
-        transfers: payload.transfers || [], targetAllocations: payload.targetAllocations || [], lots: payload.lots || [], priceSnapshots: payload.priceSnapshots || [], economicEvents: payload.economicEvents || [], cashAdjustments: payload.cashAdjustments || [],
-        _lastSyncedAt: new Date().toISOString(), _lastCloudUpdatedAt: cloudData.updatedAt,
-        _cloudMeta: cloudData.meta || null,
-        _hasUnsyncedChanges: false, _syncStatus: 'synced', _syncError: null,
-      });
-      // Migration: backfill lots for positions loaded from cloud that have no lots
-      setTimeout(() => {
-        const state = useAppStore.getState();
-        const existingLotPositionIds = new Set(state.lots.map((l) => l.positionId));
-        const positionsWithoutLots = state.positions.filter(
-          (p) => !existingLotPositionIds.has(p.id)
-        );
-        if (positionsWithoutLots.length > 0) {
-          const now = getNow();
-          const newLots: Lot[] = positionsWithoutLots.map((p) => ({
-            id: uuidv4(),
-            positionId: p.id,
-            quantity: p.quantity,
-            remainingQuantity: p.quantity,
-            price: p.avgCost,
-            fees: 0,
-            executedAt: p.buyDate ? new Date(p.buyDate).toISOString() : p.createdAt,
-            createdAt: now,
-          }));
-          console.log(`[Migration] Backfilling ${newLots.length} lots for cloud-loaded positions`);
-          useAppStore.setState((s) => ({ lots: [...s.lots, ...newLots] }));
-        }
-      }, 0);
-    } else {
-      console.log('[CloudSync] No cloud data found, keeping local data');
-    }
-  } catch (error) {
-    console.error('[CloudSync] Error loading from cloud:', error);
-  }
+// Select the storage namespace before reading any persisted portfolio.
+let cloudUserId: string | undefined;
+export async function openLedger(localOnly: boolean, userId?: string) {
+  clearSyncTimer();
+  if (!localOnly && !userId) throw new Error('缺少登录信息');
+  cloudUserId = localOnly ? undefined : userId;
+  useAppStore.persist.setOptions({ name: localOnly ? 'axia-local-v1' : 'axia-user-' + userId });
+  await useAppStore.persist.rehydrate();
+  if (!useAppStore.persist.hasHydrated()) throw new Error('无法读取浏览器中的账本。请检查网站存储权限，保留现有数据后重试。');
 }
 
 // Round to 4 decimal places for quantity and price
@@ -99,92 +61,71 @@ function roundPrice(value: number): number {
   return Math.round(value * 10000) / 10000;
 }
 
+// Repair only verifiable pre-fee averages. Keep manual overrides and incomplete ledgers intact.
+export function restoreRecordedCosts(positions: Position[], lots: Lot[], trades: Trade[]) {
+  const orders = new Map(trades.map(t => [t.id, t]));
+  return positions.map(p => {
+    const remaining = lots.filter(l => l.positionId === p.id && !l.deletedAt && l.remainingQuantity > 0);
+    if (p.quantity <= 0 || !remaining.some(l => l.unitCost == null && l.sourceTradeId && l.fees > 0)) return p;
+    let quantity = 0, raw = 0, cost = 0;
+    for (const lot of remaining) {
+      const order = lot.sourceTradeId ? orders.get(lot.sourceTradeId) : undefined;
+      if (lot.sourceTradeId && (!order || order.type !== 'buy' || order.symbol !== p.symbol ||
+          order.accountId !== p.accountId || order.quantity !== lot.quantity ||
+          roundPrice(order.price) !== lot.price || roundCurrency(order.fees) !== lot.fees)) return p;
+      quantity += lot.remainingQuantity;
+      raw += lot.remainingQuantity * lot.price;
+      cost += lot.remainingQuantity * lotCostPrice(lot, trades);
+    }
+    if (Math.abs(quantity - p.quantity) > 1e-6 || roundPrice(raw / quantity) !== p.avgCost ||
+        !Number.isFinite(cost) || cost <= raw) return p;
+    return { ...p, avgCost: roundPrice(cost / quantity) };
+  });
+}
+
 // Round to 2 decimal places for currency
 function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-// Snapshot helpers — check if date boundaries have changed
-function todayDate(): string {
-  return getBusinessDate();
-}
-function todayMonth(): string {
-  return getBusinessMonth();
-}
-function todayYear(): string {
-  return getBusinessYear();
+// Keep the legacy fields compatible with existing exports and data audits.
+function legacyBaselines(price: number, day = getBusinessDate()) {
+  return {
+    dailyBasePrice: price, monthlyBasePrice: price, yearlyBasePrice: price,
+    dailyBaseDate: day, monthlyBaseMonth: day.slice(0, 7), yearlyBaseYear: day.slice(0, 4),
+  };
 }
 
-/**
- * @deprecated 旧基准字段写入逻辑，新域层通过事件投影推导收益，后续将移除。
- */
-function captureBaseline(
-  pos: Position,
-  price: number,
-  roundP: (v: number) => number
-): Partial<Position> {
-  const today = todayDate();
-  const month = todayMonth();
-  const year = todayYear();
-  const updates: Partial<Position> = {};
-
-  // Daily: only snapshot if we haven't already captured today's baseline
-  if (pos.dailyBaseDate !== today) {
-    updates.dailyBasePrice = roundP(price);
-    updates.dailyBaseDate = today;
+function updateLegacyBaselines(position: Position, price: number | undefined, reset: boolean) {
+  const today = getBusinessDate();
+  const current = legacyBaselines(price ?? roundPrice(position.currentPrice), today);
+  const changes: Partial<Position> = reset ? { ...current } : {};
+  const previous = roundPrice(position.currentPrice);
+  for (const [amount, period] of [
+    ['dailyBasePrice', 'dailyBaseDate'],
+    ['monthlyBasePrice', 'monthlyBaseMonth'],
+    ['yearlyBasePrice', 'yearlyBaseYear'],
+  ] as const) {
+    // Old records lacking a daily basis used the price before the first refresh.
+    if (!position.dailyBasePrice && position[amount] === undefined) {
+      changes[amount] = previous;
+      changes[period] = current[period];
+    } else if (price !== undefined && position[period] !== current[period]) {
+      changes[amount] = price;
+      changes[period] = current[period];
+    }
   }
-  // Monthly: only snapshot if we haven't captured this month's baseline
-  if (pos.monthlyBaseMonth !== month) {
-    updates.monthlyBasePrice = roundP(price);
-    updates.monthlyBaseMonth = month;
-  }
-  // Yearly: only snapshot if we haven't captured this year's baseline
-  if (pos.yearlyBaseYear !== year) {
-    updates.yearlyBasePrice = roundP(price);
-    updates.yearlyBaseYear = year;
-  }
-  return updates;
-}
-
-/**
- * @deprecated 旧基准字段初始化逻辑，后续将移除。
- */
-function initBaselineFields(pos: Position, price: number, roundP: (v: number) => number): Partial<Position> {
-  const today = todayDate();
-  const month = todayMonth();
-  const year = todayYear();
-  const updates: Partial<Position> = {};
-
-  if (pos.dailyBasePrice === undefined) {
-    updates.dailyBasePrice = roundP(price);
-    updates.dailyBaseDate = today;
-  }
-  if (pos.monthlyBasePrice === undefined) {
-    updates.monthlyBasePrice = roundP(price);
-    updates.monthlyBaseMonth = month;
-  }
-  if (pos.yearlyBasePrice === undefined) {
-    updates.yearlyBasePrice = roundP(price);
-    updates.yearlyBaseYear = year;
-  }
-  return updates;
+  return changes;
 }
 
 // 延迟同步到云端（防抖）
-async function scheduleCloudSync() {
-  if (syncTimer) {
-    clearTimeout(syncTimer);
-  }
-  syncTimer = setTimeout(async () => {
-    const state = useAppStore.getState();
-    const data = serializeStoreState(state);
-    const nextMeta = advanceSyncMeta(state._cloudMeta);
-    const success = await cloudSyncToCloud(data, nextMeta);
-    if (success) {
-      useAppStore.setState({ _cloudMeta: nextMeta, _hasUnsyncedChanges: false, _syncStatus: 'synced', _syncError: null });
-      console.log('[CloudSync] Auto-synced to cloud');
-    }
-  }, 1000);
+function scheduleCloudSync() {
+  if (!cloudUserId) return;
+  const state = useAppStore.getState();
+  if (state._syncStatus === 'conflict') return;
+  clearSyncTimer();
+  useAppStore.setState({ _hasUnsyncedChanges: true, _syncStatus: 'dirty' });
+  syncTimer = setTimeout(() => void useAppStore.getState().forceSyncNow(), 1000);
 }
 
 interface AppState {
@@ -219,6 +160,7 @@ interface AppState {
   deleteAccount: (id: string) => ActionResult<string>;
 
   // Position actions
+  importPositions: (accountId:string,rows:Draft[],rates:FxRates)=>ActionResult<Position[]>;
   addPosition: (position: Omit<Position, 'id' | 'createdAt' | 'updatedAt'>) => ActionResult<Position>;
   updatePosition: (id: string, updates: Partial<Omit<Position, 'id' | 'createdAt'>>) => ActionResult<Position>;
   deletePosition: (id: string) => ActionResult<string>;
@@ -246,7 +188,6 @@ interface AppState {
   deleteTargetAllocation: (id: string) => ActionResult<string>;
 
   // Lot actions (per-buy-point P&L tracking)
-  getLotsByPosition: (positionId: string) => Lot[];
   addLot: (lot: Omit<Lot, 'id' | 'createdAt'>) => Lot;
   addPriceSnapshot: (snapshot: Omit<PriceSnapshot, 'id' | 'createdAt'>) => PriceSnapshot;
 
@@ -271,7 +212,68 @@ interface AppState {
   loadFromCloud: () => Promise<boolean>;
 }
 
+function prepareOpening(positionData:Omit<Position,'id'|'createdAt'|'updatedAt'>,quote?:Position['quote']) {
+  const date = getBusinessDate();
+  const price = roundPrice(positionData.currentPrice);
+  const createdAt = getNow();
+  // Use provided buyDate or fall back to today
+  const buyDate = positionData.buyDate
+    ? new Date(positionData.buyDate).toISOString()
+    : createdAt;
+
+  const newPosition: Position = {
+    ...positionData,
+    id: uuidv4(),
+    quantity: roundQuantity(positionData.quantity),
+    avgCost: roundPrice(positionData.avgCost),
+    currentPrice: price,
+    quote:quote ?? {source:"手工录入",timestamp:createdAt,tier:"manual"},
+    buyDate: positionData.buyDate || date,
+    ...legacyBaselines(price, date),
+    createdAt,
+    updatedAt: createdAt,
+  };
+
+  // Create a lot for this position (manual entry = single buy event)
+  const newLot: Lot = {
+    id: uuidv4(),
+    positionId: newPosition.id,
+    quantity: roundQuantity(positionData.quantity),
+    remainingQuantity: roundQuantity(positionData.quantity),
+    price: roundPrice(positionData.avgCost),
+    fees: 0,
+    opening:true,
+    fxToCny:positionData.openingFx,
+    executedAt: buyDate,
+    createdAt,
+  };
+
+  return {newPosition,newLot};
+}
+
 const getNow = () => new Date().toISOString();
+
+// Both hydration paths defer this migration. Read the active ledger when the
+// callback runs so that repeated loads cannot append the same lots twice.
+function backfillMissingLots() {
+  const { lots, positions } = useAppStore.getState();
+  const linked = new Set(lots.map(lot => lot.positionId));
+  const missing = positions.filter(position => !linked.has(position.id));
+  if (!missing.length) return;
+
+  const createdAt = getNow();
+  const added: Lot[] = missing.map(p => ({
+    id: uuidv4(),
+    positionId: p.id,
+    quantity: p.quantity,
+    remainingQuantity: p.quantity,
+    price: p.avgCost,
+    fees: 0,
+    executedAt: p.buyDate ? new Date(p.buyDate).toISOString() : p.createdAt,
+    createdAt,
+  }));
+  useAppStore.setState({ lots: [...lots, ...added] });
+}
 
 type TradeRollbackState = Pick<AppState, 'accounts' | 'positions' | 'trades' | 'lots' | 'economicEvents'>;
 
@@ -301,18 +303,19 @@ function rollbackLatestTrade(state: TradeRollbackState, tradeId: string): { succ
       && lot.executedAt === trade.executedAt && lot.quantity === trade.quantity && lot.price === trade.price)?.index ?? -1;
     const lotIndex = linkedIndex >= 0 ? linkedIndex : fallbackIndex;
     if (lotIndex < 0) return { success: false, error: '找不到该买入对应的批次，无法安全回滚。' };
-    balance = roundCurrency(balance + trade.total + trade.fees);
+    balance = roundCurrency(balance + (trade.settlementCny ?? trade.total) + trade.fees);
     const newQuantity = roundQuantity(currentPosition.quantity - trade.quantity);
     if (newQuantity <= 0) positions = positions.filter((item) => item.id !== currentPosition.id);
     else {
-      const previousCost = currentPosition.avgCost * currentPosition.quantity - trade.total;
+      const previousCost = lots.filter((l,i)=>i!==lotIndex && l.positionId===positionId && !l.deletedAt)
+        .reduce((n,l)=>n+lotCostPrice(l,state.trades)*l.remainingQuantity,0);
       positions = positions.map((item) => item.id === currentPosition.id
         ? { ...item, quantity: newQuantity, avgCost: roundPrice(previousCost / newQuantity), updatedAt: getNow() }
         : item);
     }
     lots = lots.filter((_, index) => index !== lotIndex);
   } else {
-    balance = roundCurrency(balance - (trade.total - trade.fees));
+    balance = roundCurrency(balance - ((trade.settlementCny ?? trade.total) - trade.fees));
     let quantityToRestore = roundQuantity(trade.quantity);
     const candidates = lots.map((lot, index) => ({ lot, index }))
       .filter(({ lot }) => lot.positionId === positionId)
@@ -327,17 +330,15 @@ function rollbackLatestTrade(state: TradeRollbackState, tradeId: string): { succ
     if (quantityToRestore > 0) return { success: false, error: '买入批次不足，无法安全回滚这笔卖出。' };
     const restoredLots = lots.filter((lot) => lot.positionId === positionId && lot.remainingQuantity > 0);
     const restoredQuantity = roundQuantity(restoredLots.reduce((sum, lot) => sum + lot.remainingQuantity, 0));
-    const restoredAvgCost = restoredQuantity > 0 ? roundPrice(restoredLots.reduce((sum, lot) => sum + lot.remainingQuantity * lot.price, 0) / restoredQuantity) : trade.price;
+    const restoredAvgCost = restoredQuantity > 0 ? roundPrice(restoredLots.reduce((sum, lot) => sum + lot.remainingQuantity * lotCostPrice(lot,state.trades), 0) / restoredQuantity) : trade.price;
     if (currentPosition) {
-      positions = positions.map((item) => item.id === currentPosition.id ? { ...item, quantity: roundQuantity(item.quantity + trade.quantity), updatedAt: getNow() } : item);
+      positions = positions.map((item) => item.id === currentPosition.id ? { ...item, quantity: roundQuantity(item.quantity + trade.quantity), avgCost: restoredAvgCost, updatedAt: getNow() } : item);
     } else {
       const price = roundPrice(trade.price);
-      const now = new Date();
       positions.push({
         id: positionId, accountId: trade.accountId, assetType: trade.assetType, symbol: trade.symbol, name: trade.name,
         quantity: restoredQuantity, avgCost: restoredAvgCost, currentPrice: price,
-        dailyBasePrice: price, monthlyBasePrice: price, yearlyBasePrice: price,
-        dailyBaseDate: getBusinessDate(now), monthlyBaseMonth: getBusinessMonth(now), yearlyBaseYear: getBusinessYear(now),
+        ...legacyBaselines(price),
         createdAt: restoredLots[0]?.createdAt || getNow(), updatedAt: getNow(),
       });
     }
@@ -383,36 +384,18 @@ export const useAppStore = create<AppState>()(
       return true;
     }
     if (choice === 'local') {
-      set({ _pendingCloudData: null, _pendingCloudUpdatedAt: null, _pendingCloudMeta: null });
+      set({ _cloudMeta: state._pendingCloudMeta, _pendingCloudData: null, _pendingCloudUpdatedAt: null, _pendingCloudMeta: null });
       return get().forceSyncNow();
     }
     return false;
   },
 
   // Cloud sync
-  syncToCloud: async () => {
-    const state = get();
-    const data = serializeStoreState(state);
-    const nextMeta = advanceSyncMeta(state._cloudMeta);
-
-    // Debounce sync - wait 1 second after last change
-    if (syncTimer) {
-      clearTimeout(syncTimer);
-    }
-
-    return new Promise((resolve) => {
-      syncTimer = setTimeout(async () => {
-        const success = await cloudSyncToCloud(data, nextMeta);
-        if (success) {
-          set({ _lastSyncedAt: new Date().toISOString(), _cloudMeta: nextMeta, _hasUnsyncedChanges: false, _syncStatus: 'synced' });
-        }
-        resolve(success);
-      }, 1000);
-    });
-  },
+  syncToCloud: () => get().forceSyncNow(),
 
   // Force sync immediately (no debounce)
   forceSyncNow: async () => {
+    if (!cloudUserId) return false;
     if (syncTimer) {
       clearTimeout(syncTimer);
       syncTimer = null;
@@ -421,7 +404,7 @@ export const useAppStore = create<AppState>()(
     const state = get();
     const data = serializeStoreState(state);
     const nextMeta = advanceSyncMeta(state._cloudMeta);
-    const success = await cloudSyncToCloud(data, nextMeta);
+    const success = await cloudSyncToCloud(cloudUserId, data, nextMeta);
     if (success) {
       const now = new Date().toISOString();
       set({ _lastSyncedAt: now, _lastCloudUpdatedAt: now, _cloudMeta: nextMeta, _hasUnsyncedChanges: false, _syncStatus: 'synced', _syncError: null });
@@ -432,13 +415,15 @@ export const useAppStore = create<AppState>()(
   },
 
   loadFromCloud: async () => {
-    console.log('[CloudSync] Loading from cloud...');
+    if (!cloudUserId) return false;
 
-    const cloudData = await cloudLoadFromCloud();
+    const cloudData = await cloudLoadFromCloud(cloudUserId);
     if (cloudData) {
       const state = get();
-      const cloudChanged = Boolean(cloudData.updatedAt && state._lastCloudUpdatedAt && cloudData.updatedAt !== state._lastCloudUpdatedAt);
-      if (state._hasUnsyncedChanges && cloudChanged) {
+      if (state._hasUnsyncedChanges && state._cloudMeta?.revision === cloudData.meta?.revision && state._cloudMeta) {
+        return get().forceSyncNow();
+      }
+      if (state._hasUnsyncedChanges) {
         set({ _hasLoadedFromCloud: true, _syncStatus: 'conflict', _syncError: '云端和本地都有新改动，请选择保留版本。', _pendingCloudData: cloudData.data, _pendingCloudUpdatedAt: cloudData.updatedAt, _pendingCloudMeta: cloudData.meta || null });
         return false;
       }
@@ -451,32 +436,9 @@ export const useAppStore = create<AppState>()(
         _hasUnsyncedChanges: false, _syncStatus: 'synced', _syncError: null,
         _cloudMeta: cloudData.meta || null,
       });
-      // Migration: backfill lots for positions loaded from cloud that have no lots
-      setTimeout(() => {
-        const state = useAppStore.getState();
-        const existingLotPositionIds = new Set(state.lots.map((l) => l.positionId));
-        const positionsWithoutLots = state.positions.filter(
-          (p) => !existingLotPositionIds.has(p.id)
-        );
-        if (positionsWithoutLots.length > 0) {
-          const now = getNow();
-          const newLots: Lot[] = positionsWithoutLots.map((p) => ({
-            id: uuidv4(),
-            positionId: p.id,
-            quantity: p.quantity,
-            remainingQuantity: p.quantity,
-            price: p.avgCost,
-            fees: 0,
-            executedAt: p.buyDate ? new Date(p.buyDate).toISOString() : p.createdAt,
-            createdAt: now,
-          }));
-          console.log(`[Migration] Backfilling ${newLots.length} lots for cloud-loaded positions`);
-          useAppStore.setState((s) => ({ lots: [...s.lots, ...newLots] }));
-        }
-      }, 0);
+      setTimeout(backfillMissingLots, 0);
       return true;
     }
-    console.log('[CloudSync] No cloud data found, keeping local data');
     set({ _hasLoadedFromCloud: true });
     return false;
   },
@@ -522,6 +484,9 @@ export const useAppStore = create<AppState>()(
     const relatedPositions = state.positions.filter((position) => position.accountId === id).length;
     const relatedTrades = state.trades.filter((trade) => trade.accountId === id).length;
     const relatedTransfers = state.transfers.filter((transfer) => transfer.fromAccountId === id || transfer.toAccountId === id).length;
+    if (state.cashAdjustments.some((entry) => entry.accountId === id)) {
+      return { success: false, error: '账户仍有关联收益或费用，请先处理关联记录。' };
+    }
     if (relatedPositions || relatedTrades || relatedTransfers) {
       return { success: false, error: `账户仍有关联数据（持仓 ${relatedPositions}、交易 ${relatedTrades}、转账 ${relatedTransfers}），请先处理关联记录。` };
     }
@@ -531,46 +496,31 @@ export const useAppStore = create<AppState>()(
   },
 
   // Position actions
+  importPositions: (accountId,rows,rates) => {
+    const {positions,accounts}=get();
+    if (!accounts.some(a=>a.id===accountId)) return {success:false,error:'请选择有效的导入账户。'};
+    if (!rows.length || rows.length>maxRows) return {success:false,error:'请勾选 1 至 30 条持仓。'};
+    const today=getBusinessDate();
+    const batch:ReturnType<typeof prepareOpening>[]=[];
+    for (const row of rows) {
+      const error=validateImport(row,accountId,positions,rows,today);
+      if (error) return {success:false,error};
+      const fx=rateOf(rates,row.currency);
+      const buyDate=row.buyDate || today;
+      const input:Opening={accountId,symbol:row.symbol,name:row.name.trim(),currency:row.currency,
+        assetType:row.assetType==='fund'?'fund':'stock',buyDate,quantity:Number(row.quantity),
+        avgCost:Number(row.avgCost),currentPrice:Number(row.currentPrice),
+        openingFx:buyDate===today && validRate(fx)?fx:undefined};
+      batch.push(prepareOpening(input,row.quote ?? {source:'导入持仓 · 核对价',tier:'manual',timestamp:getNow()}));
+    }
+    const added=batch.map(item=>item.newPosition);
+    set(state=>({positions:[...state.positions,...added],lots:[...state.lots,...batch.map(item=>item.newLot)]}));
+    scheduleCloudSync();
+    return {success:true,data:added};
+  },
+
   addPosition: (positionData) => {
-    const now = new Date();
-    const date = getBusinessDate(now);
-    const month = getBusinessMonth(now);
-    const year = getBusinessYear(now);
-    const price = roundPrice(positionData.currentPrice);
-    const createdAt = getNow();
-    // Use provided buyDate or fall back to today
-    const buyDate = positionData.buyDate
-      ? new Date(positionData.buyDate).toISOString()
-      : createdAt;
-
-    const newPosition: Position = {
-      ...positionData,
-      id: uuidv4(),
-      quantity: roundQuantity(positionData.quantity),
-      avgCost: roundPrice(positionData.avgCost),
-      currentPrice: price,
-      dailyBasePrice: price,
-      monthlyBasePrice: price,
-      yearlyBasePrice: price,
-      dailyBaseDate: date,
-      monthlyBaseMonth: month,
-      yearlyBaseYear: year,
-      createdAt,
-      updatedAt: createdAt,
-    };
-
-    // Create a lot for this position (manual entry = single buy event)
-    const newLot: Lot = {
-      id: uuidv4(),
-      positionId: newPosition.id,
-      quantity: roundQuantity(positionData.quantity),
-      remainingQuantity: roundQuantity(positionData.quantity),
-      price: roundPrice(positionData.avgCost),
-      fees: 0,
-      executedAt: buyDate,
-      createdAt,
-    };
-
+    const {newPosition,newLot}=prepareOpening(positionData);
     set((state) => ({
       positions: [...state.positions, newPosition],
       lots: [...state.lots, newLot],
@@ -588,6 +538,9 @@ export const useAppStore = create<AppState>()(
     const roundedUpdates: Partial<Position> = {};
     if (updates.currentPrice !== undefined) {
       roundedUpdates.currentPrice = roundPrice(updates.currentPrice);
+      if (!updates.quote && roundedUpdates.currentPrice!==position.currentPrice) {
+        roundedUpdates.quote={source:'手工录入',timestamp:getNow(),tier:'manual'};
+      }
     }
     if (updates.avgCost !== undefined) {
       roundedUpdates.avgCost = roundPrice(updates.avgCost);
@@ -596,35 +549,9 @@ export const useAppStore = create<AppState>()(
       roundedUpdates.quantity = roundQuantity(updates.quantity);
     }
 
-    // A changed acquisition date invalidates period baselines captured for the old holding timeline.
-    if (updates.buyDate !== undefined && updates.buyDate !== position.buyDate) {
-      const today = todayDate();
-      const month = todayMonth();
-      const year = todayYear();
-      const price = roundedUpdates.currentPrice ?? position.currentPrice;
-      Object.assign(roundedUpdates, {
-        dailyBasePrice: roundPrice(price),
-        monthlyBasePrice: roundPrice(price),
-        yearlyBasePrice: roundPrice(price),
-        dailyBaseDate: today,
-        monthlyBaseMonth: month,
-        yearlyBaseYear: year,
-      });
-    }
-
-    // Auto-capture baseline when period boundary changes; locked thereafter
-    if (updates.currentPrice !== undefined) {
-      const base = captureBaseline(position, updates.currentPrice, roundPrice);
-      Object.assign(roundedUpdates, base);
-      // Backward compat: init missing baseline fields from current price
-      if (!position.dailyBasePrice) {
-        const init = initBaselineFields(position, position.currentPrice, roundPrice);
-        Object.assign(roundedUpdates, init);
-      }
-    } else if (!position.dailyBasePrice) {
-      // No price update but still need to init baselines (e.g. on first refresh)
-      const init = initBaselineFields(position, position.currentPrice, roundPrice);
-      Object.assign(roundedUpdates, init);
+    const dateChanged = updates.buyDate !== undefined && updates.buyDate !== position.buyDate;
+    if (dateChanged || updates.currentPrice !== undefined || !position.dailyBasePrice) {
+      Object.assign(roundedUpdates, updateLegacyBaselines(position, roundedUpdates.currentPrice, dateChanged));
     }
 
     const updatedPosition: Position = {
@@ -635,6 +562,12 @@ export const useAppStore = create<AppState>()(
     };
     set((state) => ({
       positions: state.positions.map((p) => (p.id === id ? updatedPosition : p)),
+      lots: state.lots.map(l=>{
+        if (updates.quantity===undefined && updates.avgCost===undefined && updates.buyDate===undefined) return l;
+        if (l.positionId!==id || l.sourceTradeId || state.trades.some(t=>t.positionId===id)) return l;
+        return {...l,opening:true,quantity:updatedPosition.quantity,remainingQuantity:updatedPosition.quantity,
+          price:updatedPosition.avgCost,executedAt:updatedPosition.buyDate || l.executedAt};
+      }),
     }));
     scheduleCloudSync();
     return { success: true, data: updatedPosition };
@@ -730,7 +663,16 @@ export const useAppStore = create<AppState>()(
       return { success: false, error: '账户不存在' };
     }
 
-    const totalCost = tradeData.total + tradeData.fees;
+    const settled = tradeData.settlementCny ?? tradeData.total;
+    if (tradeData.settlementCny != null && (account.currency !== 'CNY' || !Number.isFinite(settled) || settled <= 0)) {
+      return { success: false, error: '请核对港股通人民币结算金额' };
+    }
+    if (get().trades.some(t => t.accountId === tradeData.accountId && t.symbol === tradeData.symbol &&
+      t.assetType === tradeData.assetType && Date.parse(t.executedAt) > Date.parse(tradeData.executedAt) &&
+      (t.type === 'sell' || tradeData.type === 'sell'))) {
+      return { success:false,error:'这笔补录会改变后续持仓批次，请按成交时间顺序记录买卖。' };
+    }
+    const totalCost = roundCurrency(settled + tradeData.fees);
 
     // Check balance for buy orders
     if (tradeData.type === 'buy') {
@@ -778,10 +720,10 @@ export const useAppStore = create<AppState>()(
         // Deduct from account balance
         newAccounts = newAccounts.map((a) =>
           a.id === tradeData.accountId
-            ? { ...a, balance: a.balance - totalCost, updatedAt: getNow() }
+            ? { ...a, balance: roundCurrency(a.balance - totalCost), updatedAt: getNow() }
             : a
         );
-        updatedBalance = currentAccount.balance - totalCost;
+        updatedBalance = roundCurrency(currentAccount.balance - totalCost);
 
         // Find existing position or create new one
         const existingPosition = state.positions.find(
@@ -794,15 +736,19 @@ export const useAppStore = create<AppState>()(
           newTrade.positionId = existingPosition.id;
           // Update position: recalculate average cost
           const newQuantity = roundQuantity(existingPosition.quantity + tradeData.quantity);
-          const newTotalCost = roundPrice((existingPosition.avgCost * existingPosition.quantity) + tradeData.total);
+          const previousLots=newLots.filter(l=>l.positionId===existingPosition.id && !l.deletedAt && l.remainingQuantity>0);
+          const covered=previousLots.reduce((n,l)=>n+l.remainingQuantity,0);
+          const existingCost=Math.abs(covered-existingPosition.quantity)<1e-6 ? previousLots.reduce((n,l)=>n+lotCostPrice(l,state.trades)*l.remainingQuantity,0)
+            :existingPosition.avgCost*existingPosition.quantity;
+          const newTotalCost = existingCost + purchaseCost(tradeData)*tradeData.quantity;
           const newAvgCost = roundPrice(newTotalCost / newQuantity);
-          const newCurrentPrice = roundPrice(tradeData.price);
+
 
           const updated = {
             ...existingPosition,
             quantity: newQuantity,
             avgCost: newAvgCost,
-            currentPrice: newCurrentPrice,
+            // An execution changes shares and cost, never an existing valuation quote.
             updatedAt: getNow(),
           };
           newPositions = newPositions.map((p) =>
@@ -818,6 +764,7 @@ export const useAppStore = create<AppState>()(
             remainingQuantity: roundQuantity(tradeData.quantity),
             price: roundPrice(tradeData.price),
             fees: roundCurrency(tradeData.fees),
+            unitCost:purchaseCost(tradeData),
             executedAt: tradeData.executedAt,
             createdAt: getNow(),
             sourceTradeId: newTrade.id,
@@ -826,7 +773,6 @@ export const useAppStore = create<AppState>()(
         } else {
           // Create new position
           const price = roundPrice(tradeData.price);
-          const now = new Date();
           const newPos: Position = {
             id: uuidv4(),
             accountId: tradeData.accountId,
@@ -834,14 +780,10 @@ export const useAppStore = create<AppState>()(
             symbol: tradeData.symbol,
             name: tradeData.name,
             quantity: roundQuantity(tradeData.quantity),
-            avgCost: price,
+            avgCost: roundPrice(purchaseCost(tradeData)),
             currentPrice: price,
-            dailyBasePrice: price,
-            monthlyBasePrice: price,
-            yearlyBasePrice: price,
-            dailyBaseDate: getBusinessDate(now),
-            monthlyBaseMonth: getBusinessMonth(now),
-            yearlyBaseYear: getBusinessYear(now),
+            quote:{source:'首次成交暂估',timestamp:tradeData.executedAt,tier:'estimate'},
+            ...legacyBaselines(price),
             createdAt: getNow(),
             updatedAt: getNow(),
           };
@@ -857,6 +799,7 @@ export const useAppStore = create<AppState>()(
             remainingQuantity: roundQuantity(tradeData.quantity),
             price: roundPrice(tradeData.price),
             fees: roundCurrency(tradeData.fees),
+            unitCost:purchaseCost(tradeData),
             executedAt: tradeData.executedAt,
             createdAt: getNow(),
             sourceTradeId: newTrade.id,
@@ -865,7 +808,7 @@ export const useAppStore = create<AppState>()(
         }
       } else {
         // Sell: Add to account balance
-        const proceeds = roundCurrency(tradeData.total - tradeData.fees);
+        const proceeds = roundCurrency(settled - tradeData.fees);
         newAccounts = newAccounts.map((a) =>
           a.id === tradeData.accountId
             ? { ...a, balance: roundCurrency(a.balance + proceeds), updatedAt: getNow() }
@@ -884,7 +827,7 @@ export const useAppStore = create<AppState>()(
           newTrade.positionId = existingPosition.id;
           // FIFO sell: reduce lots in chronological order
           let remainingToSell = roundQuantity(tradeData.quantity);
-          newLots = newLots.map((lot) => {
+          newLots = newLots.sort((a,b) => Date.parse(a.executedAt)-Date.parse(b.executedAt) || Date.parse(a.createdAt)-Date.parse(b.createdAt)).map((lot) => {
             if (lot.positionId !== existingPosition.id || lot.deletedAt || lot.remainingQuantity <= 0) {
               return lot;
             }
@@ -914,9 +857,13 @@ export const useAppStore = create<AppState>()(
             );
             updatedPosition = undefined;
           } else {
-            // Update position
+            const remaining = newLots.filter(l => l.positionId === existingPosition.id && !l.deletedAt && l.remainingQuantity > 0);
+            const units = remaining.reduce((sum,l)=>sum+l.remainingQuantity,0);
             const updated = {
               ...existingPosition,
+              avgCost: Math.abs(units-newQuantity)<0.000001
+                ? roundPrice(remaining.reduce((sum,l)=>sum+lotCostPrice(l,newTrades)*l.remainingQuantity,0)/newQuantity)
+                : existingPosition.avgCost,
               quantity: newQuantity,
               updatedAt: getNow(),
             };
@@ -947,8 +894,8 @@ export const useAppStore = create<AppState>()(
           symbol: tradeData.symbol,
           assetType: tradeData.assetType,
           quantity: createQuantity(tradeData.quantity),
-          price: createMoney(tradeData.price, { currency: 'CNY' }),
-          fees: createMoney(tradeData.fees, { currency: 'CNY' }),
+          price: createMoney(tradeData.price, { currency: tradeData.settlementCny != null ? 'HKD' : account.currency }),
+          fees: createMoney(tradeData.fees, { currency: account.currency }),
         } as EconomicEvent],
       };
     });
@@ -1008,6 +955,9 @@ export const useAppStore = create<AppState>()(
       if (!toAccount) {
         return { success: false, error: '转入账户不存在' };
       }
+      if (fromAccount.currency !== toAccount.currency) {
+        return { success: false, error: '账户间转账仅支持相同币种，请分别记录实际转出和转入金额。' };
+      }
       if (fromAccountId === toAccountId) {
         return { success: false, error: '转出和转入账户不能相同' };
       }
@@ -1033,8 +983,13 @@ export const useAppStore = create<AppState>()(
       }
     }
 
-    if (amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       return { success: false, error: '金额必须大于0' };
+    }
+
+    if (transferData.currency !== (fromAccount ?? toAccount)?.currency ||
+        (transferData.fxToCny != null && (!Number.isFinite(transferData.fxToCny) || transferData.fxToCny<=0))) {
+      return {success:false,error:'请核对账户币种和汇率'};
     }
 
     // Create transfer record
@@ -1176,12 +1131,6 @@ export const useAppStore = create<AppState>()(
   },
 
   // Lot actions — per-buy-point P&L tracking
-  getLotsByPosition: (positionId: string) => {
-    return get().lots.filter(
-      (l) => l.positionId === positionId && !l.deletedAt && l.remainingQuantity > 0
-    );
-  },
-
   addLot: (lotData) => {
     const newLot: Lot = {
       ...lotData,
@@ -1245,7 +1194,7 @@ export const useAppStore = create<AppState>()(
     scheduleCloudSync();
   },
 
-  // 清空全部业务数据（登出时使用），保留 _hasLoadedFromCloud 避免触发重新拉取
+  // 登出时清空业务数据并重置同步状态
   resetAll: () => {
     set({
       accounts: [],
@@ -1260,6 +1209,10 @@ export const useAppStore = create<AppState>()(
       cashAdjustments: [],
       _hasLoadedFromCloud: false,
       _lastSyncedAt: null,
+      _lastCloudUpdatedAt: null,
+      _hasUnsyncedChanges: false,
+      _syncStatus: 'local',
+      _syncError: null,
       _cloudMeta: null,
     });
   },
@@ -1323,8 +1276,8 @@ export const useAppStore = create<AppState>()(
         priceSnapshots: Array.isArray(parsed.data.priceSnapshots) ? parsed.data.priceSnapshots : [],
         economicEvents: Array.isArray(parsed.data.economicEvents) ? parsed.data.economicEvents : [],
         cashAdjustments: Array.isArray(parsed.data.cashAdjustments) ? parsed.data.cashAdjustments : [],
-        _hasUnsyncedChanges: true,
-        _syncStatus: 'dirty',
+        _hasUnsyncedChanges: Boolean(cloudUserId),
+        _syncStatus: cloudUserId ? 'dirty' : 'local',
         _syncError: null,
       });
 
@@ -1341,7 +1294,22 @@ export const useAppStore = create<AppState>()(
 }),
     {
       name: 'axia-storage',
-      storage: createJSONStorage(() => localStorage),
+      skipHydration: true,
+      merge: (persisted, current) => {
+        const state = { ...current, ...(persisted as Partial<AppState>) };
+        return { ...state, positions: restoreRecordedCosts(state.positions, state.lots, state.trades) };
+      },
+      storage: createJSONStorage(() => ({
+        getItem: (key) => localStorage.getItem(key),
+        removeItem: (key) => localStorage.removeItem(key),
+        setItem(key, value) {
+          try {
+            localStorage.setItem(key, value);
+          } catch {
+            window.dispatchEvent(new Event('axia-storage-error'));
+          }
+        },
+      })),
       partialize: (state) => ({
         accounts: state.accounts,
         positions: state.positions,
@@ -1350,6 +1318,7 @@ export const useAppStore = create<AppState>()(
         transfers: state.transfers,
         targetAllocations: state.targetAllocations,
         lots: state.lots,
+        priceSnapshots: state.priceSnapshots,
         _lastSyncedAt: state._lastSyncedAt,
         _lastCloudUpdatedAt: state._lastCloudUpdatedAt,
         _hasUnsyncedChanges: state._hasUnsyncedChanges,
@@ -1360,55 +1329,8 @@ export const useAppStore = create<AppState>()(
         cashAdjustments: state.cashAdjustments,
       }),
       onRehydrateStorage: () => (state) => {
-        // 数据从 localStorage 恢复后，在下一个事件循环中加载云端数据
-        // 这样可以确保 store 已完全初始化
-        if (state && typeof window !== 'undefined') {
-          setTimeout(async () => {
-            console.log('[CloudSync] Loading from cloud after hydration...');
-            await loadFromCloudData();
-          }, 0);
-        }
-        // Migration: backfill lots for existing positions that have no lots
-        if (state && typeof window !== 'undefined') {
-          setTimeout(() => {
-            const existingLotPositionIds = new Set(state.lots.map((l) => l.positionId));
-            const positionsWithoutLots = state.positions.filter(
-              (p) => !existingLotPositionIds.has(p.id)
-            );
-            if (positionsWithoutLots.length > 0) {
-              const now = getNow();
-              const newLots: Lot[] = positionsWithoutLots.map((p) => ({
-                id: uuidv4(),
-                positionId: p.id,
-                quantity: p.quantity,
-                remainingQuantity: p.quantity,
-                price: p.avgCost,
-                fees: 0,
-                executedAt: p.buyDate ? new Date(p.buyDate).toISOString() : p.createdAt,
-                createdAt: now,
-              }));
-              console.log(`[Migration] Backfilling ${newLots.length} lots for existing positions`);
-              useAppStore.setState((s) => ({ lots: [...s.lots, ...newLots] }));
-            }
-          }, 0);
-        }
+        if (state && typeof window !== 'undefined') setTimeout(backfillMissingLots, 0);
       },
     }
   )
 );
-
-// 延迟加载云端数据（避免 SSR 问题）
-let cloudInitPromise: Promise<void> | null = null;
-
-export function initializeCloudSync() {
-  if (typeof window === 'undefined') return;
-  if (cloudInitPromise) return cloudInitPromise;
-
-  cloudInitPromise = (async () => {
-    // 等待一小段时间确保 hydration 完成
-    await new Promise(resolve => setTimeout(resolve, 100));
-    await loadFromCloudData();
-  })();
-
-  return cloudInitPromise;
-}

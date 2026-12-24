@@ -34,8 +34,3 @@ export function subtractQuantity(left: Quantity, right: Quantity): Quantity {
   const scale = Math.max(left.scale, right.scale);
   return createQuantity(left.value - right.value, scale);
 }
-
-export function multiplyQuantity(quantity: Quantity, factor: number, scale = quantity.scale): Quantity {
-  assertFinite(factor, 'factor');
-  return createQuantity(quantity.value * factor, scale);
-}

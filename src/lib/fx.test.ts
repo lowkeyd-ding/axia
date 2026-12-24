@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  settlementRate,
   needsConversion,
   isHkexScenario,
   getEffectiveCurrency,
@@ -111,10 +112,10 @@ describe('convertToAccountCNY', () => {
   });
 
   describe('HKD CNY account (港股通)', () => {
-    it('with HKEX rate → uses ask (卖出结算汇率)', () => {
+    it('explicit broker buy and sell use different sides', () => {
       const rates = makeRates({ hkex: HKEX_2026_07_13 });
-      const result = convertToAccountCNY(100000, 'HKD', 'CNY', rates);
-      // 100000 × 0.86492 = 86492
+      const result = 100000*settlementRate(rates.hkex!, 'buy');
+      expect(settlementRate(rates.hkex!,'sell')).toBe(0.86488);
       expect(result).toBeCloseTo(86492, 2);
     });
 
@@ -125,12 +126,12 @@ describe('convertToAccountCNY', () => {
       expect(result).toBeCloseTo(86520, 2);
     });
 
-    it('HKEX ask rate differs from bank sell rate', () => {
+    it('HKEX quotes cannot override ordinary cash valuation', () => {
       // 港股通结算汇率（0.86492）≠ 中行 HKD 卖出价（0.8652）
       const rates = makeRates({ HKD: 0.8652, hkex: HKEX_2026_07_13 });
       const withHkex = convertToAccountCNY(100000, 'HKD', 'CNY', rates);
       const withoutHkex = convertToAccountCNY(100000, 'HKD', 'CNY', { ...rates, hkex: undefined });
-      expect(withHkex).not.toBeCloseTo(withoutHkex, 1);
+      expect(withHkex).toBeCloseTo(withoutHkex, 1);
     });
   });
 
@@ -147,10 +148,10 @@ describe('convertToAccountCNY', () => {
       expect(result).toBeCloseTo(392.5, 1);
     });
 
-    it('HKD position in USD account → uses HKD sell rate', () => {
+    it('uses a cross rate for HKD to USD', () => {
       const rates = makeRates({ HKD: 0.8652 });
       const result = convertToAccountCNY(5000, 'HKD', 'USD', rates);
-      expect(result).toBeCloseTo(4326, 0);
+      expect(result).toBeCloseTo(4326/7.24, 4);
     });
 
     it('GBP position in CNY account → uses GBP sell rate', () => {
@@ -167,10 +168,10 @@ describe('convertToAccountCNY', () => {
   });
 
   describe('edge cases', () => {
-    it('unknown currency → returns original value (no crash)', () => {
+    it('unknown currency is unavailable', () => {
       const rates = makeRates();
       const result = convertToAccountCNY(100, 'UNKNOWN' as 'CNY', 'CNY', rates);
-      expect(result).toBe(100);
+      expect(result).toBeNaN();
     });
 
     it('zero amount → returns 0', () => {

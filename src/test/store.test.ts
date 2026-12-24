@@ -463,7 +463,7 @@ describe('useAppStore - executeTrade', () => {
     expect(result.trade).toBeDefined();
     expect(result.position).toBeDefined();
     expect(result.position!.quantity).toBe(60);
-    expect(result.position!.avgCost).toBe(1500);
+    expect(result.position!.avgCost).toBeCloseTo(1500+10/60, 3);
     expect(result.accountBalance).toBe(100000 - 90000 - 10);
   });
 
@@ -538,7 +538,7 @@ describe('useAppStore - executeTrade', () => {
 
     expect(result.success).toBe(true);
     expect(result.position!.quantity).toBe(60);
-    expect(result.position!.avgCost).toBe(1600); // (45000 + 51000) / 60 = 1600
+    expect(result.position!.avgCost).toBeCloseTo((45000+51000+20)/60, 3);
   });
 
   it('should execute a sell trade and update position', () => {
