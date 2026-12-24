@@ -4,5 +4,5 @@
   "outputDirectory": ".next",
   "installCommand": "npm ci",
   "devCommand": "npm run dev",
-  "regions": ["iad1"]
+  "regions": ["icn1"]
 }

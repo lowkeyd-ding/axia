@@ -102,6 +102,10 @@ BEGIN
     'portfolio_records','sync_audit_log','market_price_snapshots','axia_ai_usage'
   ] LOOP
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC', relation);
+    -- On Supabase the server connects as the table owner. The Data API gets no policies.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', relation);
+    END IF;
     FOR api_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated') LOOP
       EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I', relation, api_role);
     END LOOP;

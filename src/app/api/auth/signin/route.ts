@@ -1,6 +1,7 @@
+import { legacyProvider, verifyLegacyUser } from '@/lib/server/legacyAuth';
 import bcrypt from 'bcryptjs';
 import { createSession, normalizeEmail, setSessionCookie } from '@/lib/server/auth';
-import { withTransaction } from '@/lib/server/db';
+import { query, withTransaction } from '@/lib/server/db';
 
 export const runtime = 'nodejs';
 
@@ -11,13 +12,22 @@ export async function POST(request: Request) {
     const password = typeof body.password === 'string' ? body.password : '';
     if (!email || !password) return Response.json({ error: '请输入邮箱和密码' }, { status: 400 });
 
+    const found = await query<{ id: string; email: string; password_hash: string }>(
+      'SELECT id, email, password_hash FROM app_users WHERE email = $1 AND deleted_at IS NULL',
+      [email],
+    );
+    const user = found.rows[0];
+    const valid = user && (user.password_hash === legacyProvider
+      ? await verifyLegacyUser(user.id, email, password)
+      : await bcrypt.compare(password, user.password_hash));
+    if (!valid) return Response.json({ error: '邮箱或密码错误' }, { status: 401 });
+
     const result = await withTransaction(async (client) => {
-      const found = await client.query<{ id: string; email: string; password_hash: string }>(
-        'SELECT id, email, password_hash FROM app_users WHERE email = $1 AND deleted_at IS NULL FOR UPDATE',
-        [email],
+      const current = await client.query(
+        'SELECT id FROM app_users WHERE id = $1 AND email = $2 AND password_hash = $3 AND deleted_at IS NULL FOR UPDATE',
+        [user.id, email, user.password_hash],
       );
-      const user = found.rows[0];
-      if (!user || !(await bcrypt.compare(password, user.password_hash))) return null;
+      if (!current.rowCount) return null;
       const session = await createSession(client, user.id);
       await client.query('UPDATE app_users SET last_login_at = NOW() WHERE id = $1', [user.id]);
       return { user: { id: user.id, email: user.email }, ...session };

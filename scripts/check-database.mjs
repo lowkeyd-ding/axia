@@ -38,4 +38,7 @@ async function check() {
 }
 const status = await check();
 console.log('AXIA database preflight', status);
-if (status !== 'ready' && process.env.VERCEL_ENV !== 'preview') process.exitCode = 1;
+if (status !== 'ready') {
+  console.error('AXIA database preflight failed:', status);
+  process.exitCode = 1;
+}
