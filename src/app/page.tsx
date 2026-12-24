@@ -298,9 +298,13 @@ export default function HomePage() {
               <div key={label}><p className="text-xs text-zinc-500">{label}净收益</p>
                 <p className={'mt-1 break-all font-semibold '+getPnLColor(stat.change)}>{formatCurrency(stat.change)}</p>
                 {Number.isFinite(stat.changePercent) && <p className="text-xs text-zinc-500">{formatPercent(stat.changePercent)}</p>}
+                {stat.excluded && <details className="mt-1 text-xs leading-5 text-zinc-500">
+                  <summary className="cursor-pointer text-blue-700">已跳过 {stat.excluded.length} 项</summary>
+                  <p className="break-words">{stat.excluded.join('、')}</p>
+                </details>}
               </div>)}
           </div>
-          <p className="mt-3 text-xs leading-5 text-zinc-500">日、月、年按当前账本计算，简易收益率以期初资产加正净入金为分母。缺价格、汇率或期初记录时显示「—」。</p>
+          <p className="mt-3 text-xs leading-5 text-zinc-500">仅统计当期数据齐全的资产，缺少价格、汇率或期初记录的项目补齐后自动计入。收益率以计入部分的期初资产加正净入金为分母。</p>
           <HistoryStatus/>
         </section>
         {snapshots.length>=2 && <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">

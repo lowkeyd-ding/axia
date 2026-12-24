@@ -790,22 +790,17 @@ export default function AccountsPage() {
                         <div className="mt-1 flex flex-wrap items-center justify-end gap-3 text-xs">
                           {(() => {
                             const pnl = accountPnLMap.get(account.id);
-                            if (!pnl || (pnl.daily.change === 0 && pnl.monthly.change === 0 && pnl.yearly.change === 0)) return null;
+                            if (!pnl || Object.values(pnl).every(stat => stat.change === 0 && !stat.excluded?.length)) return null;
                             const pnlColor = (v: number) => v >= 0 ? 'text-red-500' : 'text-green-500';
                             return (
                               <>
-                                <span>
-                                  <span className="text-zinc-400">今</span>{' '}
-                                  <span className={pnlColor(pnl.daily.change)}>{formatCurrency(pnl.daily.change, 'CNY')}</span>
-                                </span>
-                                <span>
-                                  <span className="text-zinc-400">月</span>{' '}
-                                  <span className={pnlColor(pnl.monthly.change)}>{formatCurrency(pnl.monthly.change, 'CNY')}</span>
-                                </span>
-                                <span>
-                                  <span className="text-zinc-400">年</span>{' '}
-                                  <span className={pnlColor(pnl.yearly.change)}>{formatCurrency(pnl.yearly.change, 'CNY')}</span>
-                                </span>
+                                {([['今',pnl.daily],['月',pnl.monthly],['年',pnl.yearly]] as const).map(([label,stat])=>(
+                                  <span key={label}>
+                                    <span className="text-zinc-400">{label}</span>{' '}
+                                    <span className={pnlColor(stat.change)}>{formatCurrency(stat.change, 'CNY')}</span>
+                                    {stat.excluded && <span className="ml-1 text-zinc-500">已跳过 {stat.excluded.length} 项</span>}
+                                  </span>
+                                ))}
                               </>
                             );
                           })()}

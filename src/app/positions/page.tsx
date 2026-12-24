@@ -425,17 +425,15 @@ function PositionsPageContent() {
               ) : null}
               {positions.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
-                  <span className="text-zinc-500">
-                    账户净损益 · 今日 <span className={`font-medium ${pnlStats.daily.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.daily.change, 'CNY')}{Number.isFinite(pnlStats.daily.changePercent) && ' ('+formatPercent(pnlStats.daily.changePercent)+')'}</span>
-                  </span>
-                  <span className="text-zinc-400">|</span>
-                  <span className="text-zinc-500">
-                    本月 <span className={`font-medium ${pnlStats.monthly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.monthly.change, 'CNY')}{Number.isFinite(pnlStats.monthly.changePercent) && ' ('+formatPercent(pnlStats.monthly.changePercent)+')'}</span>
-                  </span>
-                  <span className="text-zinc-400">|</span>
-                  <span className="text-zinc-500">
-                    今年 <span className={`font-medium ${pnlStats.yearly.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>{formatDualCurrency(pnlStats.yearly.change, 'CNY')}{Number.isFinite(pnlStats.yearly.changePercent) && ' ('+formatPercent(pnlStats.yearly.changePercent)+')'}</span>
-                  </span>
+                  {([['账户净损益 · 今日',pnlStats.daily],['本月',pnlStats.monthly],['今年',pnlStats.yearly]] as const).map(([label,stat])=>(
+                    <span key={label} className="text-zinc-500">
+                      {label}{' '}
+                      <span className={`font-medium ${stat.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>
+                        {formatDualCurrency(stat.change,'CNY')}{Number.isFinite(stat.changePercent) && ' ('+formatPercent(stat.changePercent)+')'}
+                      </span>
+                      {stat.excluded && <span className="ml-1">已跳过 {stat.excluded.length} 项</span>}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>

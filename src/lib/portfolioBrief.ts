@@ -2,7 +2,7 @@ import type { Account, Position, AssetType, TargetAllocation } from '@/types';
 import { ASSET_TYPE_CONFIG, isBankProduct } from '@/types';
 import { convertToAccountCNY, getPositionCurrency, type FxRates } from './fx';
 import { getBusinessDate } from './businessDate';
-import type { PnLStats } from './hooks/usePnLStats';
+import type { PeriodPnL, PnLStats } from './hooks/usePnLStats';
 
 type Holding = { symbol:string; name:string; type:AssetType; value:number; gain:number };
 type Input = {
@@ -16,6 +16,8 @@ type Input = {
   complete: boolean;
 };
 const percent = (n:number) => Number.isFinite(n) ? n.toFixed(2)+'%' : '暂无';
+const periodReturn = (item:PeriodPnL) => percent(item.changePercent)
+  + (item.excluded?.length ? '（跳过 '+item.excluded.length+' 项，仅统计可估值部分）' : '');
 const currencies = ['HKD','USD','EUR','JPY','GBP'];
 
 // The general summary never contains symbols or names. Named stock questions have a separate, minimal context.
@@ -67,7 +69,7 @@ export function portfolioBrief({accounts,positions,rates,allocation,target,pnl,m
     holdings.slice(0,5).forEach((h,i)=>summary.push(scenarios[i].alias+' · '+ASSET_TYPE_CONFIG[h.type].label+
       ' '+percent(100*h.value/total)+'，浮盈亏占比 '+percent(100*h.gain/total)));
     summary.push('外币敞口（含现金）占总资产 '+(fx.map(([code,value])=>code+' '+percent(100*value/total)).join('，') || '无'));
-    summary.push('组合简易收益率：今日 '+percent(pnl.daily.changePercent)+'，本月 '+percent(pnl.monthly.changePercent)+'，今年 '+percent(pnl.yearly.changePercent));
+    summary.push('组合简易收益率：今日 '+periodReturn(pnl.daily)+'，本月 '+periodReturn(pnl.monthly)+'，今年 '+periodReturn(pnl.yearly));
   } else summary.push('暂缺完整估值或总资产非正，无法计算配置和收益率。');
   if (health.length) summary.push(health.join('，'));
   return {usable,total,invested,holdings,top,fx,scenarios,summary:summary.join('\n')};
