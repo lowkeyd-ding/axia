@@ -20,10 +20,31 @@ BEGIN
   END IF;
 END $$;
 
-INSERT INTO public.app_users (id, email, password_hash)
-SELECT id, lower(email), '!supabase-auth' FROM auth.users
-WHERE email_confirmed_at IS NOT NULL AND deleted_at IS NULL AND email IS NOT NULL
-ON CONFLICT (id) DO NOTHING;
+-- Preserve existing credentials on a safe rerun. A conflicting identity must
+-- abort the entire transaction, including links inserted earlier in this run.
+DO $$
+DECLARE
+  legacy RECORD;
+  existing public.app_users%ROWTYPE;
+BEGIN
+  FOR legacy IN
+    SELECT id, lower(email) AS email FROM auth.users
+    WHERE email_confirmed_at IS NOT NULL AND deleted_at IS NULL AND email IS NOT NULL
+    ORDER BY id
+  LOOP
+    SELECT * INTO existing FROM public.app_users WHERE id = legacy.id FOR UPDATE;
+    IF NOT FOUND THEN
+      INSERT INTO public.app_users (id, email, password_hash)
+      VALUES (legacy.id, legacy.email, '!supabase-auth');
+    ELSIF lower(existing.email) IS DISTINCT FROM legacy.email THEN
+      RAISE EXCEPTION 'Legacy identity conflict: same user ID has a different email';
+    ELSIF existing.deleted_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Legacy identity conflict: matching account is deleted';
+    ELSIF existing.password_hash IS DISTINCT FROM '!supabase-auth' THEN
+      RAISE NOTICE 'Matching account already has local credentials. Preserving them.';
+    END IF;
+  END LOOP;
+END $$;
 
 INSERT INTO public.portfolio_revisions (user_id, revision)
 SELECT id, 0 FROM public.app_users WHERE password_hash='!supabase-auth'
