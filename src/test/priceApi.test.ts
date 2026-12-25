@@ -25,7 +25,7 @@ describe('fund price refresh', () => {
 
     const result = await getPrice('110022', 'fund');
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=110022');
+    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=110022', expect.objectContaining({cache:'no-store'}));
     expect(result).toMatchObject({ symbol: '110022', price: 3.2456, source: 'fund' });
   });
 
@@ -47,7 +47,7 @@ describe('fund price refresh', () => {
 
     await refreshPricesByType(['159915'], ['fund']);
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=159915');
+    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=159915', expect.objectContaining({cache:'no-store'}));
   });
 
   it('sends a 11xxxx OTC fund unchanged to the fund endpoint', async () => {
@@ -59,6 +59,6 @@ describe('fund price refresh', () => {
 
     await refreshPricesByType(['110022'], ['fund']);
 
-    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=110022');
+    expect(fetchMock).toHaveBeenCalledWith('/api/fund-price?symbols=110022', expect.objectContaining({cache:'no-store'}));
   });
 });

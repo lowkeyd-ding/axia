@@ -14,7 +14,7 @@ import { portfolioBrief } from '@/lib/portfolioBrief';
 export function useResearchPortfolio(masked=false) {
   const {accounts,positions,snapshots,targetAllocations,_syncStatus,_syncError}=useAppStore();
   const activeTargetAllocation=targetAllocations[0];
-  const { rates: fxRates } = useFxRates();
+  const { valuation: fxRates, loading: fxLoading } = useFxRates();
   const {transfers} = useValuation();
   const pnlStats = usePnLStats();
   const dashboard = useMemo(() => buildDashboardSummary({
@@ -57,5 +57,5 @@ export function useResearchPortfolio(masked=false) {
     target:activeTargetAllocation, pnl:pnlStats, missing:dashboard.health.missingMonthEndSnapshots,
     complete:dashboard.health.dataQuality.complete,
   }) : null, [masked, positions, accounts, fxRates, assetAllocations, activeTargetAllocation, pnlStats, dashboard.health]);
-  return {brief,assetAllocations,pnlStats,fxRates,transfers};
+  return {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers};
 }

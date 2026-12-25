@@ -7,10 +7,11 @@ import Icon from '@/components/Icon';
 import PortfolioAssistant from '@/components/PortfolioAssistant';
 import { useResearchPortfolio } from '@/lib/hooks/useResearchPortfolio';
 import { useAuth } from '@/components/AuthProvider';
+import { refreshHoldings } from '@/lib/refreshHoldings';
 import { useAppStore } from '@/lib/store';
 import { HistoryStatus } from '@/components/MarketHistory';
 import { useBenchmarkComparison } from '@/lib/hooks/useBenchmarkComparison';
-import { convertToAccountCNY, getPositionCurrency } from '@/lib/fx';
+import { convertToAccountCNY, getPositionCurrency, rateOf, validRate } from '@/lib/fx';
 import { historicRate } from '@/lib/returnEngine';
 import { ledgerDate } from '@/lib/businessDate';
 import { getPnLColor } from '@/config/colors';
@@ -45,16 +46,35 @@ export default function HomePage() {
   });
   const [allocationError, setAllocationError] = useState<string | null>(null);
   const {masked,setMasked}=usePrivacy();
-  const {brief,assetAllocations,pnlStats,fxRates,transfers}=useResearchPortfolio(masked);
+  const {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers}=useResearchPortfolio(masked);
   const benchmark = useBenchmarkComparison(snapshots, transfers);
 
+  const [refreshing, setRefreshing] = useState(false);
+  const [status, setStatus] = useState('');
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setStatus('');
+    try {
+      setStatus((await refreshHoldings(positions)).message);
+    } catch {
+      setStatus('市值更新中断，请重试');
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   const totalStats = useMemo(() => {
+    const currencies = new Set<string>();
+    let knownInvest = 0;
+    let knownCount = 0;
     let totalInvestCNY = 0;
     let totalCashCNY = 0;
     let totalCostBasis = 0;
 
     accounts.forEach((account) => {
       const acctCcy = account.currency || 'CNY';
+      if (acctCcy !== 'CNY' && account.balance) currencies.add(acctCcy);
       totalCashCNY += convertToAccountCNY(account.balance, acctCcy, 'CNY', fxRates);
     });
 
@@ -64,11 +84,17 @@ export default function HomePage() {
       const posCcy = getPositionCurrency(p.symbol, p.assetType, p.currency, acctCcy);
       const positionValueCNY = convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', fxRates);
       const positionCostCNY = convertToAccountCNY(p.avgCost * p.quantity, posCcy, 'CNY', fxRates);
+      if (posCcy !== 'CNY') currencies.add(posCcy);
+      if (Number.isFinite(positionValueCNY)) {
+        knownInvest += positionValueCNY;
+        knownCount++;
+      }
       totalInvestCNY += positionValueCNY;
       totalCostBasis += positionCostCNY;
     });
 
     return {
+      currencies: [...currencies], knownInvest, knownCount,
       totalAssetsCNY: totalInvestCNY + totalCashCNY,
       totalInvestCNY,
       totalCashCNY,
@@ -150,14 +176,20 @@ export default function HomePage() {
   return (
     <div className="dashboard">
       <main className="shell pb-8">
-        <div className="flex items-center justify-between gap-2 py-6 md:py-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-6 md:py-8">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-5">
             <h1>资产总览</h1>
             <span className="flex items-center gap-2 text-xs text-zinc-500 sm:text-sm"><Icon name="date" size={16}/>{dateLabel}</span>
           </div>
-          <Link href="/accounts?data=1" className="secondary"><Icon name="storage" size={16}/>数据管理</Link>
+          <div className="flex items-center gap-2">
+            {accounts.length > 0 && <button className="secondary" onClick={refresh} disabled={refreshing}>
+              {refreshing ? '刷新中…' : '刷新市值'}
+            </button>}
+            <Link href="/accounts?data=1" className="secondary"><Icon name="storage" size={16}/>数据管理</Link>
+          </div>
         </div>
 
+        {!masked && status && <p role="status" className="mb-3 text-xs text-zinc-500">{status}</p>}
         <div className="overview">
           <section className={money(totalStats.totalAssetsCNY).length > 12 ? 'wealth compact-art' : 'wealth'}>
             <svg viewBox="0 0 320 148" preserveAspectRatio="xMaxYMax meet" fill="none" aria-hidden="true">
@@ -188,7 +220,9 @@ export default function HomePage() {
             </div>
             <dl>
               <div><dt>可用现金</dt><dd>{money(totalStats.totalCashCNY)}</dd></div>
-              <div><dt>持仓市值</dt><dd>{money(totalStats.totalInvestCNY)}</dd></div>
+              <div>{!Number.isFinite(totalStats.totalInvestCNY) && totalStats.knownCount > 0
+                ? <><dt>已折算持仓小计</dt><dd>{money(totalStats.knownInvest)}</dd></>
+                : <><dt>持仓市值</dt><dd>{money(totalStats.totalInvestCNY)}</dd></>}</div>
               <div><dt>持仓价差</dt><dd>{!masked && totalStats.assetPnL > 0 && '+'}{money(totalStats.assetPnL)}</dd></div>
             </dl>
           </section>
@@ -256,8 +290,14 @@ export default function HomePage() {
             </div>
           </section>
         </div>
-        {(accounts.some(a => a.currency !== 'CNY') || positions.some(p => getPositionCurrency(p.symbol, p.assetType, p.currency, 'CNY') !== 'CNY')) &&
-          <p className="my-4 text-xs text-zinc-500">外币资产按人民币估值。{fxRates.HKD>0 && <>1 港元 ≈ {fxRates.HKD.toFixed(6)} 元 · {fxRates.sources?.HKD}。</>}{!Number.isFinite(totalStats.totalAssetsCNY) && '汇率暂缺，相关金额待核对。'}</p>}
+        {totalStats.currencies.length > 0 && <div className="my-4 text-xs leading-5 text-zinc-500">
+          {totalStats.currencies.map(code => {
+            const rate = rateOf(fxRates, code);
+            return <p key={code}>{validRate(rate)
+              ? <>1 {code === 'HKD' ? '港元' : code} ≈ {rate.toFixed(6)} 元 · {fxRates.sources?.[code]}</>
+              : fxLoading ? '正在获取 ' + code + ' 汇率…' : code + ' 汇率暂缺，相关金额未折算。请点击「刷新市值」重试。'}</p>;
+          })}
+        </div>}
         {localOnly && <p className="my-5 flex items-center gap-2 text-xs leading-5 text-zinc-500"><Icon name="shield" size={16}/>账本保存在当前浏览器。清除数据前请导出 JSON 备份。</p>}
         {brief && <PortfolioAssistant brief={brief}/>}
         {!masked && <div className="mt-5 grid min-w-0 grid-cols-1 gap-5">

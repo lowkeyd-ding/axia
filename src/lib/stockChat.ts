@@ -8,11 +8,8 @@ import type { PriceData } from './priceApi';
 export type StockFocus = { symbol:string; title:string };
 export type StockFacts = { title:string; lines:string[]; context:string; priced:boolean };
 
-export function stockCode(raw:string) {
-  const value=raw.trim().toUpperCase().replace(/\.(SH|SZ)$/,'');
-  if (/^(HK)?\d{1,5}(\.HK)?$/.test(value)) return value.replace(/^HK|\.HK$/g,'').padStart(5,'0');
-  return value;
-}
+import { stockCode } from './stockCode';
+export { stockCode };
 
 function aliases(raw:string) {
   const name=raw.normalize('NFKC').trim().toUpperCase().replace(/[-－](SW|W|S|B|R)$/,'');

@@ -9,7 +9,7 @@ import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
 import { useValuation,HistoryStatus } from '@/components/MarketHistory';
-import { refreshPricesByType, getPrice,quoteMeta,quoteDay, type PriceData } from '@/lib/priceApi';
+import { refreshHoldings } from '@/lib/refreshHoldings';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbolLookup';
 import type { Position, AssetType } from '@/types';
 import { ACCOUNT_TYPE_LABELS, ASSET_TYPES, ASSET_TYPE_CONFIG, isBankProduct } from '@/types';
@@ -46,13 +46,13 @@ const initialFormData: FormData = {
 
 function PositionsPageContent() {
   const router = useRouter();
-  const { positions, accounts, addPosition, updatePosition, deletePosition, addPriceSnapshot } = useAppStore();
+  const { positions, accounts, addPosition, updatePosition, deletePosition } = useAppStore();
   const searchParams = useSearchParams();
   const filterAccountId = searchParams.get('account');
   const pnlStats = usePnLStats(filterAccountId || undefined);
 
   // Pre-compute period P&L for each position (pure function, no hooks)
-  const { rates: fxRates } = useFxRates();
+  const { rates: fxRates, valuation, loading: fxLoading } = useFxRates();
   const ctx=useValuation();
   const periodPnLMap = useMemo(() => {
     const result = new Map<string, ReturnType<typeof computePositionPnLRaw>>();
@@ -64,7 +64,6 @@ function PositionsPageContent() {
   }, [positions, accounts, fxRates,ctx]);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
   const [importOpen,setImportOpen]=useState(()=>searchParams.get('import')==='1');
   const [importMessage,setImportMessage]=useState('');
@@ -142,102 +141,33 @@ function PositionsPageContent() {
     setShowSuggestions(false);
   };
 
-  const applyQuote = useCallback((position: Position, data: PriceData) => {
-    const { id, symbol, assetType, accountId } = position;
-    if (assetType !== 'stock' && assetType !== 'fund') return;
-    const quote = quoteMeta(data);
-    const currency = accounts.find(a => a.id === accountId)?.currency || 'CNY';
-    updatePosition(id, { currentPrice: data.price, quote });
-    addPriceSnapshot({
-      symbol, assetType, date: quoteDay(data), price: data.price,
-      currency: getPositionCurrency(symbol, assetType, position.currency, currency),
-      source: data.source, dataTier: quote.tier,
-    });
-  }, [accounts, updatePosition, addPriceSnapshot]);
-
-  // Refresh all positions
-  const handleRefresh = useCallback(async () => {
-    if (isRefreshing) return;
-
-    setIsRefreshing(true);
-    let successCount = 0;
-    let failedCount = 0;
-
+  const refresh = async (items: Position[]) => {
     try {
-      // Filter out bank products (bank_wealth_management and bank_cash) - they don't have tradeable symbols
-      const tradeablePositions = positions.filter(
-        (p) => !isBankProduct(p.assetType) && p.symbol
-      );
-      const uniquePositions = [...new Map(
-        tradeablePositions.map((position) => [position.assetType + ':' + position.symbol.toUpperCase(), position])
-      ).values()];
-      const symbols = uniquePositions.map((position) => position.symbol.toUpperCase());
-      const assetTypes = uniquePositions.map((position) => position.assetType as 'stock' | 'fund');
-      const result = await refreshPricesByType(symbols, assetTypes);
-
-      // Update prices for any successfully fetched symbols
-      // Even if some symbols failed, update the ones that succeeded
-      if (result.prices && result.prices.length > 0) {
-        result.prices.forEach((priceData) => {
-          const matchingPositions = tradeablePositions.filter(
-            (position) => position.symbol.toUpperCase().replace(/\.OF$/, '') === priceData.symbol.toUpperCase() && position.assetType === priceData.assetType
-          );
-          matchingPositions.forEach((position) => {
-            applyQuote(position, priceData);
-            successCount++;
-          });
-        });
-        setLastRefresh(new Date());
-      }
-
-      const failedBySymbol = (result.errorDetails ?? []).map(item => item.symbol + ': ' + item.reason);
-      failedCount = failedBySymbol.length;
-      if (successCount > 0) {
-        setRefreshStatus(
-          failedCount > 0
-            ? `部分行情更新失败（成功 ${successCount}，失败 ${failedCount}）\n${failedBySymbol.join('\n')}`
-            : `已于 ${formatBusinessDateTime(new Date())} 刷新`
-        );
-      } else if (failedCount > 0) {
-        setRefreshStatus(`行情更新失败（失败 ${failedCount}）\n${failedBySymbol.join('\n') || '请稍后重试'}`);
-      } else if (symbols.length === 0) {
-        setRefreshStatus('暂无可更新的行情标的');
-      }
+      const result = await refreshHoldings(items);
+      setRefreshStatus(result.message);
+      if (result.success || result.failed) setPriceUpdateToast(result);
     } catch {
-      failedCount = positions.filter(
-        (p) => !isBankProduct(p.assetType)
-      ).length;
-      setRefreshStatus(failedCount > 0 ? `行情更新失败（失败 ${failedCount}）\n请检查网络或上游接口` : '暂无可更新的行情标的');
+      setRefreshStatus('行情更新中断，请重试');
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (isRefreshing || refreshingSymbols.size) return;
+    setIsRefreshing(true);
+    try {
+      await refresh(positions);
     } finally {
       setIsRefreshing(false);
-      if (successCount > 0 || failedCount > 0) {
-        setPriceUpdateToast({ success: successCount, failed: failedCount });
-      }
     }
-  }, [positions, isRefreshing, applyQuote]);
+  };
 
-  // Refresh single position price
   const handleRefreshSingle = async (position: Position) => {
-    if (refreshingSymbols.has(position.symbol)) return;
-
-    setRefreshingSymbols((prev) => new Set(prev).add(position.symbol));
-
+    if (isRefreshing || refreshingSymbols.has(position.symbol)) return;
+    setRefreshingSymbols(prev => new Set(prev).add(position.symbol));
     try {
-      const result = await getPrice(position.symbol, position.assetType as 'stock' | 'fund');
-
-      if (result) {
-        applyQuote(position, result);
-        setRefreshStatus(`已于 ${formatBusinessDateTime(new Date())} 刷新`);
-        setPriceUpdateToast({ success: 1, failed: 0 });
-      } else {
-        setRefreshStatus(`行情更新失败（成功 0，失败 1）\n${position.symbol}: 暂时无法获取行情，已保留原价`);
-        setPriceUpdateToast({ success: 0, failed: 1 });
-      }
-    } catch {
-      setRefreshStatus('行情更新失败（成功 0，失败 1）；请检查网络或上游接口');
-      setPriceUpdateToast({ success: 0, failed: 1 });
+      await refresh([position]);
     } finally {
-      setRefreshingSymbols((prev) => {
+      setRefreshingSymbols(prev => {
         const next = new Set(prev);
         next.delete(position.symbol);
         return next;
@@ -418,10 +348,6 @@ function PositionsPageContent() {
               <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">持仓总览</h1>
               {refreshStatus ? (
                 <p className="mt-1 text-xs text-zinc-500">{refreshStatus}</p>
-              ) : lastRefresh ? (
-                <p className="mt-1 text-xs text-zinc-500">
-                  上次更新: {formatBusinessDateTime(lastRefresh)}
-                </p>
               ) : null}
               {positions.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
@@ -440,7 +366,7 @@ function PositionsPageContent() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={handleRefresh}
-                disabled={isRefreshing || positions.length === 0}
+                disabled={isRefreshing || refreshingSymbols.size > 0 || positions.length === 0}
                 className="flex items-center gap-2 px-3.5 py-2 bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 rounded-lg text-sm text-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 aria-label="刷新全部价格"
               >
@@ -533,7 +459,9 @@ function PositionsPageContent() {
               const pnlColor = getPnLColor(pnlAmount);
               const quote = position.quote;
               const tier = quote ? DATA_TIER_META[quote.tier] : !isBankProduct(position.assetType) && DATA_TIER_META.unknown;
-              const isRefreshing = refreshingSymbols.has(position.symbol);
+              const busy = isRefreshing || refreshingSymbols.has(position.symbol);
+              const rate = rateOf(valuation, currency);
+              const value = position.currentPrice * position.quantity;
               const periodPnL = periodPnLMap.get(position.id);
 
               return (
@@ -579,6 +507,11 @@ function PositionsPageContent() {
                         <p className="w-full truncate text-[11px] text-zinc-400 leading-5">
                           数量 {position.quantity.toLocaleString('zh-CN')} · 总额 {formatNativeAmount(position.currentPrice * position.quantity, currency)}
                         </p>
+                        {currency !== 'CNY' && <p className="text-xs text-zinc-500">
+                          {validRate(rate) ? <>折算人民币 {formatNativeAmount(value * rate, 'CNY')}
+                            {!validRate(rateOf(fxRates, currency)) && ' · ' + valuation.sources?.[currency]}</>
+                            : fxLoading ? '正在获取汇率…' : currency + ' 汇率暂缺，点击刷新重试'}
+                        </p>}
                         <div className={`w-full flex flex-wrap sm:justify-end gap-2 text-sm ${pnlColor}`}>
                           <span>
                             {pnlAmount >= 0 ? '+' : '-'}{formatDualCurrency(Math.abs(pnlAmount), currency)}
@@ -599,12 +532,12 @@ function PositionsPageContent() {
                           e.stopPropagation();
                           handleRefreshSingle(position);
                         }}
-                        disabled={isRefreshing || isBankProduct(position.assetType)}
+                        disabled={busy || isBankProduct(position.assetType)}
                         className={`p-2 rounded-lg transition-colors ${
                           isBankProduct(position.assetType)
                             ? 'text-zinc-300 cursor-not-allowed'
                             : 'text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100'
-                        } ${isRefreshing ? 'animate-spin' : ''}`}
+                        } ${busy ? 'animate-spin' : ''}`}
                         title={
                           isBankProduct(position.assetType)
                             ? '银行产品需手动更新'

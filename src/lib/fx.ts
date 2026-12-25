@@ -1,7 +1,7 @@
 // Valuation rates (CNY per unit). Southbound settlement requires an explicit side.
-import { getBusinessDate } from './businessDate';
+import { getBusinessDate, shiftDate } from './businessDate';
 import { fetchSinaForexRates } from '@/lib/forexApi';
-import { fetchBocHkdSellRate } from '@/lib/bocRateClient';
+import { fetchBocRates } from '@/lib/bocRateClient';
 import { normalizeCurrency } from '@/lib/domain/currency';
 
 // 港股通结算汇率结构
@@ -23,6 +23,8 @@ export interface FxRates {
   GBP: number;
 
   asOf?: string;
+  // Older observations are allowed for indicative display only.
+  references?: Partial<Record<ForeignCode, { rate: number; source: string; date: string }>>;
   sources?: Record<string, string>;
   bocHkd?: {
     date: string;
@@ -46,29 +48,97 @@ export const emptyRates = (): FxRates => ({
   HKD: NaN, USD: NaN, EUR: NaN, JPY: NaN, GBP: NaN, sources: {},
 });
 
+const currencies = ['HKD', 'USD', 'EUR', 'JPY', 'GBP'] as const;
+type ForeignCode = typeof currencies[number];
+
+function recent(day: string, today: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= today && day >= shiftDate(today, -5)
+    && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
+}
+
+async function dailyReferences(today: string): Promise<FxRates['references']> {
+  try {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=CNY&symbols=HKD,USD,EUR,JPY,GBP', {
+      cache: 'no-store', signal: AbortSignal.timeout(2800),
+    });
+    if (!res.ok) return;
+    const { base, date, rates, amount } = await res.json();
+    if (base !== 'CNY' || amount !== 1 || !recent(date, today)) return;
+    const refs: FxRates['references'] = {};
+    for (const code of currencies) {
+      if (validRate(rates?.[code])) refs[code] = { rate: 1 / rates[code], date, source: 'Frankfurter' };
+    }
+    return refs;
+  } catch {
+    return;
+  }
+}
+
+// Never pass the display-only fallback to trades, cash flows or snapshot locking.
+export function forValuation(rates: FxRates, today = getBusinessDate()): FxRates {
+  const result = { ...rates, sources: { ...rates.sources } };
+  for (const code of currencies) {
+    const ref = rates.references?.[code];
+    if (!validRate(result[code]) && ref && validRate(ref.rate) && recent(ref.date, today)) {
+      result[code] = ref.rate;
+      result.sources[code] = ref.source + ' 参考估值 ' + ref.date;
+    }
+  }
+  return result;
+}
+
+export function retainToday(next: FxRates, previous?: FxRates | null, today = getBusinessDate()): FxRates {
+  const current = next.asOf === today ? next : { ...emptyRates(), asOf: today };
+  const result = { ...current, sources: { ...current.sources }, references: { ...current.references } };
+  if (previous?.asOf === today) {
+    for (const code of currencies) {
+      if (!validRate(result[code]) && validRate(previous[code])) {
+        result[code] = previous[code];
+        result.sources[code] = (previous.sources?.[code] || today).replace(/ · 当日缓存$/, '') + ' · 当日缓存';
+      }
+      const ref = previous.references?.[code];
+      if (ref && ref.date > (result.references[code]?.date || '')) result.references[code] = ref;
+    }
+  }
+  return result;
+}
+
 export async function getFxRates(): Promise<FxRates> {
   const now = Date.now();
-  if (cachedRates && now - cacheTimestamp < CACHE_DURATION && cachedRates.asOf === getBusinessDate()) return cachedRates;
-  const [forex, bank] = await Promise.all([fetchSinaForexRates(), fetchBocHkdSellRate()]);
+  const today = getBusinessDate();
+  if (cachedRates && now - cacheTimestamp < CACHE_DURATION && cachedRates.asOf === today) return cachedRates;
+
+  const [forex, bank] = await Promise.all([fetchSinaForexRates(), fetchBocRates()]);
   const sources: Record<string, string> = {};
-  const result = { ...emptyRates(), sources, asOf: getBusinessDate() };
+  const references: NonNullable<FxRates['references']> = {};
+  const result: FxRates = { ...emptyRates(), sources, references, asOf: today };
   for (const r of forex) {
-    if (r.code === 'HKD' || !Number.isFinite(r.rate) || r.rate <= 0) continue;
+    if (r.code === 'HKD' || !validRate(r.rate)) continue;
     Object.assign(result, { [r.code]: r.rate });
     sources[r.code] = '新浪外汇 ' + r.updateTime;
   }
-  if (bank) {
-    result.bocHkd = { ...bank, note: '中国银行现汇卖出价' };
-    if (bank.reference && bank.date === result.asOf) {
-      result.HKD = bank.reference;
-      sources.HKD = '中行折算价 ' + (bank.publishedAt || bank.date);
+  if (bank.HKD) result.bocHkd = { ...bank.HKD, note: '中国银行现汇卖出价' };
+  for (const code of currencies) {
+    const row = bank[code];
+    if (validRate(result[code]) || !row || !validRate(row.reference)) continue;
+    if (row.date === today) {
+      result[code] = row.reference;
+      sources[code] = '中行折算价 ' + (row.publishedAt || row.date);
+    } else if (recent(row.date, today)) {
+      references[code] = { rate: row.reference, date: row.date, source: '中行折算价' };
     }
   }
-  if (Number.isFinite(result.HKD)) {
-    cachedRates = result;
-    cacheTimestamp = now;
+  const complete = currencies.every(code => validRate(result[code]));
+  if (!complete) {
+    const daily = await dailyReferences(today);
+    for (const code of currencies) {
+      const ref = daily?.[code];
+      if (ref && !validRate(result[code]) && ref.date > (references[code]?.date || '')) references[code] = ref;
+    }
   }
-  return result;
+  cachedRates = retainToday(result, cachedRates);
+  cacheTimestamp = complete ? now : 0;
+  return cachedRates;
 }
 
 export function validRate(rate: unknown): rate is number {

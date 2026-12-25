@@ -1,5 +1,7 @@
 import { quoteMeta } from '@/lib/priceApi';
-import { fetchSymbol } from '@/lib/externalPriceApi';
+import { fetchTencentQuotes } from '@/lib/server/spotQuotes';
+import { stockCode } from '@/lib/stockCode';
+import { fetchSymbol, getExchange } from '@/lib/externalPriceApi';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -66,21 +68,6 @@ async function cached(symbol: string, loader: () => Promise<FundResult>): Promis
   return result;
 }
 
-function getExchange(symbol: string): string {
-  const upper = symbol.toUpperCase();
-  if (/\.OF$/i.test(upper)) return 'FUND_OF';
-  // Exchange-traded funds: 5xxxxx (SH), 15xxxx/16xxxx/18xxxx (SZ).
-  // Do not classify every 1xxxxx code as listed: e.g. 110022 is an OTC fund.
-  if (/^(?:5\d{5}|1(?:5|6|8)\d{4})$/.test(upper)) return 'FUND';
-  // OTC fund codes: 6-digit codes that don't match A-share stock patterns.
-  // Stock ranges: 000xxx-002xxx, 300xxx, 600xxx-605xxx, 688xxx.
-  if (/^\d{6}$/.test(upper) && !/^00[0-2]\d{3}$/.test(upper) && !/^300\d{3}$/.test(upper) && !/^6[0-5]\d{4}$/.test(upper) && !/^688\d{3}$/.test(upper)) return 'FUND_OTC';
-  if (/^[023]\d{5}$/.test(upper)) return 'SZ';
-  if (/^[569]\d{5}$/.test(upper)) return 'SH';
-  if (/^\d{5}$/.test(upper)) return 'HK';
-  if (/^[A-Z]{1,5}$/.test(upper)) return 'US';
-  return 'UNKNOWN';
-}
 
 async function fetchLatestConfirmedNAV(symbol: string): Promise<FundResult> {
   const fundCode = symbol.replace(/\.OF$/i, '');
@@ -247,7 +234,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Missing symbols parameter' }, { status: 400 });
   }
 
-  const symbolList = [...new Set(symbolsParam.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean))];
+  const symbolList = [...new Set(symbolsParam.split(',').map((s) => stockCode(s)).filter(Boolean))];
   if (symbolList.length > MAX_SYMBOLS) {
     return NextResponse.json({ error: `单次最多查询 ${MAX_SYMBOLS} 个标的` }, { status: 400 });
   }
@@ -255,17 +242,20 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '包含无效的标的代码' }, { status: 400 });
   }
 
+  const stocks = symbolList.filter(code => ['SH','SZ','HK'].includes(getExchange(code)));
+  const primary = fetchTencentQuotes(stocks);
   const results = await Promise.all(
-    symbolList.map(async (symbol) => cached(symbol, async () => {
+    symbolList.map(async (symbol) => {
       const exchange = getExchange(symbol);
-      if (exchange === 'FUND_OF') return fetchOFFundNAV(symbol);
-      if (exchange === 'FUND') return fetchFundNAV(symbol);
-      if (exchange === 'FUND_OTC') return fetchOFFundNAV(symbol);
-      const quote = await fetchSymbol(symbol);
+      if (exchange === 'FUND_OF') return cached(symbol, () => fetchOFFundNAV(symbol));
+      if (exchange === 'FUND') return cached(symbol, () => fetchFundNAV(symbol));
+      if (exchange === 'FUND_OTC') return cached(symbol, () => fetchOFFundNAV(symbol));
+      const first = stocks.includes(symbol) ? (await primary).get(symbol) : undefined;
+      const quote = first ?? await fetchSymbol(symbol);
       if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) return { symbol, error: '行情暂不可用' };
       const meta = quoteMeta(quote);
       return { ...quote, name: quote.name ?? symbol, dataTier: meta.tier, sourceLabel: meta.source };
-    }))
+    })
   );
 
   const prices = results.filter((r): r is PriceResult => !('error' in r));
@@ -276,5 +266,5 @@ export async function GET(request: NextRequest) {
     success: errors.length === 0,
     prices,
     errors: errors.length > 0 ? errors : undefined,
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

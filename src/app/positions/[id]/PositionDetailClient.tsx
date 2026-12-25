@@ -6,19 +6,22 @@ import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAppStore } from '@/lib/store';
-import { getPositionCurrency } from '@/lib/fx';
-import { getPrice, quoteMeta } from '@/lib/priceApi';
+import { getPositionCurrency, rateOf, validRate } from '@/lib/fx';
+import { refreshHoldings } from '@/lib/refreshHoldings';
+import { useFxRates } from '@/lib/hooks/useFxRates';
 import { ACCOUNT_TYPE_LABELS, ASSET_TYPE_CONFIG, isBankProduct, type AssetType } from '@/types';
-import { formatDualCurrency, formatNumber, formatPercent } from '@/utils/format';
+import { formatCurrency, formatDualCurrency, formatNumber, formatPercent } from '@/utils/format';
 import { lotCostPrice, positionFeeSummary } from '@/lib/tradeFees';
 
 export default function PositionDetailClient() {
   const params = useParams();
   const router = useRouter();
   const positionId = params.id as string;
-  const { positions, accounts, trades, lots, updatePosition, deletePosition } = useAppStore();
+  const { positions, accounts, trades, lots, deletePosition } = useAppStore();
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  const { valuation, loading } = useFxRates();
+  const [status, setStatus] = useState('');
   const position = positions.find((p) => p.id === positionId);
   const account = position ? accounts.find((a) => a.id === position.accountId) : undefined;
   const positionTrades = position
@@ -36,13 +39,9 @@ export default function PositionDetailClient() {
 
     setIsRefreshing(true);
     try {
-      const result = await getPrice(position.symbol, position.assetType);
-      if (result) {
-        updatePosition(positionId, { currentPrice: result.price,quote:quoteMeta(result) });
-        if (result.dataTier === 'cached') window.alert(result.sourceLabel || '已使用缓存价格');
-      } else {
-        window.alert('行情暂不可用，已保留原价。');
-      }
+      setStatus((await refreshHoldings([position])).message);
+    } catch {
+      setStatus('更新中断，请重试');
     } finally {
       setIsRefreshing(false);
     }
@@ -118,6 +117,7 @@ export default function PositionDetailClient() {
 
   const accountCurrency = account?.currency ?? 'CNY';
   const currency = getPositionCurrency(position.symbol,position.assetType,position.currency,accountCurrency);
+  const rate = rateOf(valuation, currency);
   const currentValue = position.currentPrice * position.quantity;
   const costBasis = position.avgCost * position.quantity;
   const pnlAmount = currentValue - costBasis;
@@ -280,6 +280,12 @@ export default function PositionDetailClient() {
                 <span className="text-lg font-medium text-zinc-900">
                   {formatDualCurrency(currentValue, currency)}
                 </span>
+                {currency !== 'CNY' && <p className="mt-1 text-sm text-zinc-600">
+                  {validRate(rate) ? <>折算人民币 {formatCurrency(currentValue * rate)}
+                    <span className="block text-xs text-zinc-500">{valuation.sources?.[currency]}</span></>
+                    : loading ? '正在获取汇率…' : currency + ' 汇率暂缺'}
+                </p>}
+                {status && <p role="status" className="mt-1 text-xs text-zinc-500">{status}</p>}
               </div>
             </div>
           </div>

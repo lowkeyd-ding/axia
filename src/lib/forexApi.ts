@@ -25,7 +25,7 @@ export async function fetchSinaForexRates(): Promise<RateResult[]> {
         Referer: 'https://finance.sina.com.cn/',
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
       },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(2200), cache: 'no-store',
     });
 
     if (!res.ok) throw new Error(`Sina HTTP ${res.status}`);

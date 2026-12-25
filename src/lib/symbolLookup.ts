@@ -1,3 +1,4 @@
+import { mainlandStock } from './stockCode';
 /**
  * Symbol Lookup Service
  * Provides auto-complete for stocks, funds, and other financial instruments
@@ -77,18 +78,7 @@ export function detectAssetType(symbol: string): 'stock' | 'fund' | 'bank_wealth
 
   // 6-digit codes
   if (/^\d{6}$/.test(normalizedSymbol)) {
-    // Stock codes: 000000-009999, 300000-309999, 600000-605999, 688000-688999
-    // Fund: everything else that starts with 0, 1, 3, 4, 5, or 59
-    // Stock: 000xxx-002xxx (excluding known funds 000009, 000538, 000640)
-    const inStockRange = /^00[0-2]\d{3}$/.test(normalizedSymbol);
-    const isKnownFund = /^(000009|000538|000640)$/.test(normalizedSymbol);
-    const isStock =
-      (inStockRange && !isKnownFund) ||
-      /^300\d{3}$/.test(normalizedSymbol) ||
-      /^6[0-5]\d{4}$/.test(normalizedSymbol) ||
-      /^688\d{3}$/.test(normalizedSymbol);
-    if (isStock) return 'stock';
-    return 'fund';
+    return mainlandStock(normalizedSymbol) ? 'stock' : 'fund';
   }
 
   // HK stocks: 5 digits

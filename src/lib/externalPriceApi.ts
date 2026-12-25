@@ -1,3 +1,4 @@
+import { mainlandStock } from './stockCode';
 /**
  * Client-side stock price fetchers.
  * Ported from src/app/api/price/route.ts so static export can drop /api/price.
@@ -124,7 +125,7 @@ async function parseUSResponse(symbol: string): Promise<PriceData | null> {
       if (result) {
         const meta = result.meta;
         const quote = result.indicators?.quote?.[0];
-        if (meta && quote) {
+        if (meta && quote && (!meta.symbol || meta.symbol === yahooSymbol)) {
           const price = meta.regularMarketPrice || quote.close?.[0];
           const prevClose = meta.previousClose || quote.close?.[1];
           if (price) {
@@ -136,7 +137,9 @@ async function parseUSResponse(symbol: string): Promise<PriceData | null> {
               high: meta.regularMarketDayHigh || quote.high?.[0],
               low: meta.regularMarketDayLow || quote.low?.[0],
               volume: meta.regularMarketVolume,
-              timestamp: new Date().toISOString(), source: 'realtime', exchange: 'US'
+              timestamp: meta.regularMarketTime ? new Date(meta.regularMarketTime * 1000).toISOString() : new Date().toISOString(),
+              sourceLabel: meta.regularMarketTime ? 'Yahoo Finance' : 'Yahoo Finance · 获取时间',
+              source: 'realtime', exchange: 'US'
             };
           }
         }
@@ -177,7 +180,7 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
     const url = `https://hq.sinajs.cn/list=${sinaSymbol}`;
     const response = await fetch(url, {
       headers: { Referer: 'https://finance.sina.com.cn', 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(2200), cache: 'no-store'
     });
 
     if (response.ok) {
@@ -185,6 +188,7 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
       const decoder = new TextDecoder('gbk');
       const text = decoder.decode(buffer);
 
+      if (!text.trim().startsWith('var hq_str_' + sinaSymbol + '="')) return null;
       if (exchange === 'SZ' || exchange === 'SH') {
         const result = parseAShareResponse(symbol, text);
         if (result) return {...result,sourceLabel:result.sourceLabel || '新浪财经'};
@@ -200,34 +204,41 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
   }
 
   if (exchange === 'SZ' || exchange === 'SH') return fetchFromEastMoney(symbol, exchange);
-  if (exchange === 'HK') return fetchHKFromEastMoney(symbol);
+  if (exchange === 'HK') return fetchFromEastMoney(symbol, exchange);
   return null;
 }
 
 async function fetchFromEastMoney(symbol: string, exchange: string): Promise<PriceData | null> {
-  const secid = exchange === 'SZ' ? `0.${symbol}` : `1.${symbol}`;
-  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${secid}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60,f107,f169,f170,f171`;
+  const secid = exchange === 'HK' ? `116.${symbol}` : exchange === 'SZ' ? `0.${symbol}` : `1.${symbol}`;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${secid}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f107,f169,f170,f171`;
 
   try {
     const response = await fetch(url, {
       headers: { Referer: 'https://quote.eastmoney.com', 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(3500), cache: 'no-store'
     });
 
     if (!response.ok) return null;
     const data = await response.json();
     const info = data?.data;
-    if (!info || !info.f43) return null;
+    if (!info || (info.f57 && info.f57 !== symbol)) return null;
+    const decimals = info.f59 ?? (exchange === 'HK' ? 3 : 2);
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 5) return null;
+    const scale = 10 ** decimals;
+    const observed = Number(info.f86) * 1000;
+    const dated = observed > Date.UTC(1990,0,1) && observed <= Date.now() + 60000;
 
-    const price = info.f43 / 100;
-    const prevClose = info.f60 ? info.f60 / 100 : 0;
+    const price = info.f43 / scale;
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const prevClose = info.f60 ? info.f60 / scale : 0;
     const change = price - prevClose;
     const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
 
     return {
       symbol, name: info.f58 || symbol, price, change, changePercent, prevClose,
-      open: info.f46 / 100, high: info.f44 / 100, low: info.f45 / 100, volume: info.f47 / 100,
-      timestamp: new Date().toISOString(), source: 'realtime', sourceLabel:'东方财富 · 获取时间'
+      open: info.f46 / scale, high: info.f44 / scale, low: info.f45 / scale, volume: exchange === 'HK' ? info.f47 : info.f47 / 100,
+      timestamp: new Date(dated ? observed : Date.now()).toISOString(), source: 'realtime', exchange,
+      sourceLabel: dated ? '东方财富' : '东方财富 · 获取时间'
     };
   } catch {
     return null;
@@ -281,42 +292,13 @@ async function fetchFundFromEastMoney(symbol: string): Promise<PriceData | null>
   }
 }
 
-async function fetchHKFromEastMoney(symbol: string): Promise<PriceData | null> {
-  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=116.${symbol}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60,f107,f169,f170,f171`;
-
-  try {
-    const response = await fetch(url, {
-      headers: { Referer: 'https://quote.eastmoney.com', 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(5000)
-    });
-
-    if (!response.ok) return null;
-    const data = await response.json();
-    const info = data?.data;
-    if (!info || !info.f43) return null;
-
-    const price = info.f43 / 1000;
-    const prevClose = info.f60 ? info.f60 / 1000 : 0;
-    const change = price - prevClose;
-    const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
-
-    return {
-      symbol, name: info.f58 || symbol, price, change, changePercent, prevClose,
-      open: info.f46 / 1000, high: info.f44 / 1000, low: info.f45 / 1000, volume: info.f47,
-      timestamp: new Date().toISOString(), source: 'realtime', sourceLabel:'东方财富 · 获取时间', exchange: 'HK'
-    };
-  } catch {
-    return null;
-  }
-}
-
-function getExchange(symbol: string): string {
+export function getExchange(symbol: string): string {
   const upper = symbol.toUpperCase();
   if (/\.OF$/i.test(upper)) return 'FUND_OF';
   // Exchange-traded funds: 5xxxxx (SH), 15xxxx/16xxxx/18xxxx (SZ).
   if (/^(?:5\d{5}|1(?:5|6|8)\d{4})$/.test(upper)) return 'FUND';
   // OTC fund codes: 6-digit codes that don't match A-share stock patterns.
-  if (/^\d{6}$/.test(upper) && !/^00[0-2]\d{3}$/.test(upper) && !/^300\d{3}$/.test(upper) && !/^6[0-5]\d{4}$/.test(upper) && !/^688\d{3}$/.test(upper)) return 'FUND_OTC';
+  if (/^\d{6}$/.test(upper) && !mainlandStock(upper)) return 'FUND_OTC';
   if (/^[023]\d{5}$/.test(upper)) return 'SZ';
   if (/^[569]\d{5}$/.test(upper)) return 'SH';
   if (/^\d{5}$/.test(upper)) return 'HK';

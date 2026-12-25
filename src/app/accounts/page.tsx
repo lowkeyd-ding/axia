@@ -55,7 +55,7 @@ export default function AccountsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { accounts, positions, trades, snapshots, transfers, setTransfers, addAccount, updateAccount, deleteAccount, addTransfer, exportData, importData } = useAppStore();
-  const { rates: fxRates } = useFxRates();
+  const { rates: fxRates, valuation, refresh: refreshFx, loading: fxLoading } = useFxRates();
 
   const ctx=useValuation();
   // Compute account P&L stats (pure function, no hooks inside map)
@@ -237,7 +237,7 @@ export default function AccountsPage() {
 
     return accountPositions.reduce((sum, p) => {
       const posCcy = getPositionCurrency(p.symbol, p.assetType, p.currency, acctCcy);
-      return sum + convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', fxRates);
+      return sum + convertToAccountCNY(p.currentPrice * p.quantity, posCcy, 'CNY', valuation);
     }, 0);
   };
 
@@ -245,7 +245,7 @@ export default function AccountsPage() {
     const account = accounts.find((a) => a.id === accountId);
     if (!account) return 0;
     const acctCcy = account.currency || 'CNY';
-    return convertToAccountCNY(account.balance, acctCcy, 'CNY', fxRates);
+    return convertToAccountCNY(account.balance, acctCcy, 'CNY', valuation);
   };
 
   const getAccountBalanceNative = (accountId: string) => {
@@ -262,7 +262,7 @@ export default function AccountsPage() {
     const account = accounts.find((a) => a.id === position.accountId);
     const acctCcy = account?.currency || 'CNY';
     const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
-    return convertToAccountCNY(position.currentPrice * position.quantity, posCcy, 'CNY', fxRates);
+    return convertToAccountCNY(position.currentPrice * position.quantity, posCcy, 'CNY', valuation);
   };
 
   const getPositionValueNative = (position: { currentPrice: number; quantity: number }) => {
@@ -273,7 +273,7 @@ export default function AccountsPage() {
     const account = accounts.find((a) => a.id === position.accountId);
     const acctCcy = account?.currency || 'CNY';
     const posCcy = getPositionCurrency(position.symbol, position.assetType, position.currency, acctCcy);
-    const pnl = convertToAccountCNY((position.currentPrice - position.avgCost) * position.quantity, posCcy, 'CNY', fxRates);
+    const pnl = convertToAccountCNY((position.currentPrice - position.avgCost) * position.quantity, posCcy, 'CNY', valuation);
     const pnlPercent = position.avgCost > 0 ? ((position.currentPrice - position.avgCost) / position.avgCost) * 100 : 0;
     return { pnl, pnlPercent };
   };
@@ -686,7 +686,7 @@ export default function AccountsPage() {
               const balanceNative = getAccountBalanceNative(account.id);
               // 持仓按账户原币种计算
               const valueNative = positions.filter(p=>p.accountId===account.id).reduce((n,p)=>n+convertToAccountCNY(
-                p.quantity*p.currentPrice,getPositionCurrency(p.symbol,p.assetType,p.currency,account.currency),account.currency,fxRates),0);
+                p.quantity*p.currentPrice,getPositionCurrency(p.symbol,p.assetType,p.currency,account.currency),account.currency,valuation),0);
               const typeColor = ACCOUNT_TYPE_COLORS[account.type];
               const typeLabel = ACCOUNT_TYPE_LABELS[account.type];
               // 总资产 = 持仓市值折CNY + 余额折CNY
@@ -694,6 +694,9 @@ export default function AccountsPage() {
               const totalAssetsNative = valueNative + balanceNative;
               const accountPositions = getAccountPositions(account.id);
               const isExpanded = expandedAccounts.has(account.id);
+              const fxCodes = new Set([account.currency, ...accountPositions.map(p =>
+                getPositionCurrency(p.symbol, p.assetType, p.currency, account.currency))]);
+              const estimates = [...fxCodes].filter(code => !validRate(rateOf(fxRates, code)) && validRate(rateOf(valuation, code)));
 
               return (
                 <div
@@ -783,6 +786,10 @@ export default function AccountsPage() {
                           {account.currency !== 'CNY' && `折算人民币 ${formatCurrency(totalAssets)}`}
                         </p>
                         <div className="w-full flex flex-wrap items-center sm:justify-end gap-2 text-xs text-zinc-500">
+                          {!Number.isFinite(totalAssets) && <button type="button" className="text-blue-600" disabled={fxLoading} onClick={() => void refreshFx()}>
+                            {fxLoading ? '正在获取汇率…' : '汇率暂缺，重新获取'}
+                          </button>}
+                          {estimates.map(code => <span key={code}>{code} · {valuation.sources?.[code]}</span>)}
                           <span>持仓 {formatNativeAmount(valueNative, account.currency)}</span>
                           <span className="text-zinc-300">|</span>
                           <span>余额 {formatNativeAmount(balanceNative, account.currency)}</span>

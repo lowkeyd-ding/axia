@@ -3,6 +3,7 @@
  * Only accept usable quotes for the requested instrument.
  */
 
+import { stockCode } from './stockCode';
 import { getBusinessDate, ledgerDate } from './businessDate';
 
 export interface PriceData {
@@ -56,44 +57,63 @@ export async function getPrice(
 /**
  * Batch refresh prices by asset type
  */
+export function quoteCode(symbol: string, kind: 'stock' | 'fund') {
+  return kind === 'stock' ? stockCode(symbol) : symbol.trim().toUpperCase().replace(/\.OF$/, '');
+}
+
 export async function refreshPricesByType(
   symbols: string[],
-  assetTypes: ('stock' | 'fund')[]
+  assetTypes: ('stock' | 'fund')[],
+  onQuote?: (quote: PriceData) => void,
 ): Promise<RefreshPricesResult> {
-  if (symbols.length === 0) {
-    return { success: true, prices: [] };
-  }
-
-  const quotes = await Promise.all(symbols.map((symbol, i) => fetchSymbol(symbol, assetTypes[i])));
   const prices: PriceData[] = [];
   const errorDetails: RefreshPriceError[] = [];
-  quotes.forEach((result, index) => {
-    const assetType = assetTypes[index];
-    if (result && Number.isFinite(result.price) && result.price > 0 &&
-        result.valid !== false && result.source !== 'manual' && result.dataTier !== 'stale') {
-      prices.push({ ...result, assetType });
-    } else {
-      errorDetails.push({ symbol: symbols[index], assetType, reason: '行情暂不可用，已保留原价' });
+  const stocks = new Set<string>();
+  const jobs: Promise<void>[] = [];
+
+  async function request(codes: string[], assetType: 'stock' | 'fund') {
+    const endpoint = assetType === 'fund' ? 'fund-price' : 'price';
+    let rows: PriceData[] = [];
+    try {
+      const response = await fetch('/api/' + endpoint + '?symbols=' + codes.map(encodeURIComponent).join(','), {
+        cache: 'no-store', signal: AbortSignal.timeout(12000),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.prices)) rows = data.prices;
+      }
+    } catch {
+      // Report just this request's missing symbols below.
     }
+    for (const code of codes) {
+      const row = rows.find(q => typeof q?.symbol === 'string' && quoteCode(q.symbol, assetType) === code &&
+        Number.isFinite(q.price) && q.price > 0 && q.valid !== false && q.source !== 'manual' &&
+        q.dataTier !== 'stale' && !(assetType === 'stock' && q.source === 'fund'));
+      if (row) {
+        const quote = { ...row, symbol: code, assetType };
+        prices.push(quote);
+        onQuote?.(quote);
+      } else {
+        errorDetails.push({ symbol: code, assetType, reason: '行情暂不可用，已保留原价' });
+      }
+    }
+  }
+
+  symbols.forEach((symbol, i) => {
+    const kind = assetTypes[i] ?? 'stock';
+    const code = quoteCode(symbol, kind);
+    if (kind === 'stock' && /^\d{5,6}$/.test(code)) stocks.add(code);
+    else if (kind === 'stock' ? !/^[A-Z]{1,5}$/.test(code) : !/^\d{6}$/.test(code)) {
+      errorDetails.push({ symbol: code, assetType: kind, reason: '代码暂不支持，已保留原价' });
+    } else jobs.push(request([code], kind));
   });
+  const codes = [...stocks];
+  for (let i = 0; i < codes.length; i += 8) jobs.push(request(codes.slice(i, i + 8), 'stock'));
+  await Promise.all(jobs);
   return {
     success: !errorDetails.length, prices, errorDetails,
     errors: errorDetails.map(({symbol, reason}) => symbol + ': ' + reason),
   };
-}
-
-async function fetchSymbol(symbol: string, assetType?: 'stock' | 'fund'): Promise<PriceData | null> {
-  const code = symbol.trim().toUpperCase().replace(/\.OF$/, '');
-  const endpoint = assetType === 'fund' ? 'fund-price' : 'price';
-  try {
-    const response = await fetch(`/api/${endpoint}?symbols=${encodeURIComponent(code)}`);
-    if (!response.ok) return null;
-    const { prices } = await response.json() as { prices?: PriceData[] };
-    const quote = prices?.find(p => p.symbol.toUpperCase().replace(/\.OF$/, '') === code);
-    return quote ? { ...quote, symbol: code } : null;
-  } catch {
-    return null;
-  }
 }
 
 export function quoteDay(q:PriceData) {
