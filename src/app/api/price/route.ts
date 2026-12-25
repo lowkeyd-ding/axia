@@ -1,5 +1,5 @@
 import { quoteMeta } from '@/lib/priceApi';
-import { fetchTencentQuotes } from '@/lib/server/spotQuotes';
+import { fetchTencentQuotes, listedFundQuote } from '@/lib/server/spotQuotes';
 import { stockCode } from '@/lib/stockCode';
 import { fetchSymbol, getExchange } from '@/lib/externalPriceApi';
 import { NextRequest, NextResponse } from 'next/server';
@@ -170,62 +170,6 @@ async function fetchOFFundNAV(symbol: string): Promise<FundResult> {
   }
 }
 
-async function fetchFundNAV(symbol: string): Promise<FundResult> {
-  // Determine market: SH funds start with 5, SZ funds start with 1 or 15
-  const upper = symbol.toUpperCase();
-  const marketId = /^5\d{5}$/.test(upper) ? '1' : '0';
-  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${marketId}.${symbol}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60`;
-
-  try {
-    const response = await fetchWithTimeout(url, {
-      headers: {
-        Referer: 'https://quote.eastmoney.com',
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-    });
-
-    if (!response.ok) {
-      return { symbol, error: `HTTP ${response.status}` };
-    }
-
-    const data = await response.json();
-    const info = data?.data;
-    if (!info || !info.f43) {
-      return { symbol, error: 'No data from EastMoney' };
-    }
-
-    const price = info.f43 / 1000;
-    const prevClose = info.f60 ? info.f60 / 1000 : price;
-
-    if (!price || price === 0) {
-      return { symbol, error: 'Invalid price' };
-    }
-
-    const change = price - prevClose;
-    const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
-
-    return {
-      symbol,
-      name: info.f58 || symbol,
-      price,
-      change,
-      changePercent,
-      prevClose,
-      open: price,
-      high: price,
-      low: price,
-      volume: info.f47 || 0,
-      timestamp: new Date().toISOString(),
-      source: 'fund',
-      dataTier: 'realtime',
-      sourceLabel: '东方财富场内行情',
-    };
-  } catch (err) {
-    return { symbol, error: err instanceof Error ? err.message : 'Unknown error' };
-  }
-}
-
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const symbolsParam = searchParams.get('symbols');
@@ -242,15 +186,17 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '包含无效的标的代码' }, { status: 400 });
   }
 
-  const stocks = symbolList.filter(code => ['SH','SZ','HK'].includes(getExchange(code)));
+  const stocks = symbolList.filter(code => ['SH','SZ','HK','FUND'].includes(getExchange(code)));
   const primary = fetchTencentQuotes(stocks);
   const results = await Promise.all(
     symbolList.map(async (symbol) => {
       const exchange = getExchange(symbol);
       if (exchange === 'FUND_OF') return cached(symbol, () => fetchOFFundNAV(symbol));
-      if (exchange === 'FUND') return cached(symbol, () => fetchFundNAV(symbol));
       if (exchange === 'FUND_OTC') return cached(symbol, () => fetchOFFundNAV(symbol));
       const first = stocks.includes(symbol) ? (await primary).get(symbol) : undefined;
+      if (exchange === 'FUND') {
+        return await listedFundQuote(symbol, first) ?? { symbol, error: '场内行情暂不可用' };
+      }
       const quote = first ?? await fetchSymbol(symbol);
       if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) return { symbol, error: '行情暂不可用' };
       const meta = quoteMeta(quote);

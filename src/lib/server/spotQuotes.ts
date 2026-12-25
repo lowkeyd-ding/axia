@@ -1,8 +1,9 @@
-import type { PriceData } from '../externalPriceApi';
+import { fetchFundFromEastMoney, type PriceData } from '../externalPriceApi';
+import { quoteMeta } from '../priceApi';
 import { isDay } from '../marketHistory';
 
 function ticker(code: string) {
-  return (code.length === 5 ? 'hk' : code.startsWith('6') ? 'sh' : 'sz') + code;
+  return (code.length === 5 ? 'hk' : /^[56]/.test(code) ? 'sh' : 'sz') + code;
 }
 
 // Tencent uses compact Shanghai timestamps for A shares and slash-separated HK times.
@@ -48,4 +49,16 @@ export async function fetchTencentQuotes(symbols: string[]) {
     }
   }
   return new Map<string, PriceData>();
+}
+
+// Both API routes use the same exchange quote and timestamp, including for
+// legacy positions that were recorded as stocks. Never substitute OTC NAV.
+export async function listedFundQuote(symbol: string, primary?: PriceData) {
+  const row = primary ?? await fetchFundFromEastMoney(symbol);
+  if (!row) return null;
+  const meta = quoteMeta(row);
+  return {
+    ...row, name: row.name || symbol, source: 'fund' as const,
+    dataTier: meta.tier, sourceLabel: meta.source,
+  };
 }

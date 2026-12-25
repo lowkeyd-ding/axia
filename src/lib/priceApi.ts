@@ -3,7 +3,7 @@
  * Only accept usable quotes for the requested instrument.
  */
 
-import { stockCode } from './stockCode';
+import { stockCode, isListedFund } from './stockCode';
 import { getBusinessDate, ledgerDate } from './businessDate';
 
 export interface PriceData {
@@ -58,7 +58,10 @@ export async function getPrice(
  * Batch refresh prices by asset type
  */
 export function quoteCode(symbol: string, kind: 'stock' | 'fund') {
-  return kind === 'stock' ? stockCode(symbol) : symbol.trim().toUpperCase().replace(/\.OF$/, '');
+  if (kind === 'stock') return stockCode(symbol);
+  const code = symbol.trim().toUpperCase().replace(/\.OF$/, '');
+  const listed = stockCode(code);
+  return isListedFund(listed) ? listed : code;
 }
 
 export async function refreshPricesByType(
@@ -69,11 +72,14 @@ export async function refreshPricesByType(
   const prices: PriceData[] = [];
   const errorDetails: RefreshPriceError[] = [];
   const stocks = new Set<string>();
+  const listed = new Map<string, Set<'stock' | 'fund'>>();
   const jobs: Promise<void>[] = [];
 
-  async function request(codes: string[], assetType: 'stock' | 'fund') {
+  async function request(codes: string[], assetType: 'stock' | 'fund', retry = true) {
     const endpoint = assetType === 'fund' ? 'fund-price' : 'price';
     let rows: PriceData[] = [];
+    let problem = '';
+    let retryable = false;
     try {
       const response = await fetch('/api/' + endpoint + '?symbols=' + codes.map(encodeURIComponent).join(','), {
         cache: 'no-store', signal: AbortSignal.timeout(12000),
@@ -81,20 +87,36 @@ export async function refreshPricesByType(
       if (response.ok) {
         const data = await response.json();
         if (Array.isArray(data.prices)) rows = data.prices;
+        else problem = '报价响应格式异常';
+      } else {
+        problem = '行情服务返回 HTTP ' + response.status;
+        retryable = response.status >= 500;
       }
-    } catch {
-      // Report just this request's missing symbols below.
+    } catch (error) {
+      problem = error instanceof Error && error.name === 'TimeoutError' ? '行情请求超时' : '行情连接异常';
+      retryable = true;
+    }
+    // Isolate a failed batch once, so one slow response cannot hide eight quotes.
+    if (retry && retryable && codes.length > 1) {
+      const mid = Math.ceil(codes.length / 2);
+      await Promise.all([request(codes.slice(0, mid), assetType, false), request(codes.slice(mid), assetType, false)]);
+      return;
     }
     for (const code of codes) {
       const row = rows.find(q => typeof q?.symbol === 'string' && quoteCode(q.symbol, assetType) === code &&
         Number.isFinite(q.price) && q.price > 0 && q.valid !== false && q.source !== 'manual' &&
         q.dataTier !== 'stale' && !(assetType === 'stock' && q.source === 'fund'));
-      if (row) {
-        const quote = { ...row, symbol: code, assetType };
-        prices.push(quote);
-        onQuote?.(quote);
-      } else {
-        errorDetails.push({ symbol: code, assetType, reason: '行情暂不可用，已保留原价' });
+      const kinds = listed.get(code) ?? [assetType];
+      for (const kind of kinds) {
+        if (row) {
+          const quote = { ...row, symbol: code, assetType: kind };
+          prices.push(quote);
+          onQuote?.(quote);
+        } else {
+          const reason = problem || (isListedFund(code) ? '场内行情暂不可用' :
+            assetType === 'fund' ? '未取得可用净值' : '未取得有效报价');
+          errorDetails.push({ symbol: code, assetType: kind, reason: reason + '，已保留原价' });
+        }
       }
     }
   }
@@ -102,11 +124,16 @@ export async function refreshPricesByType(
   symbols.forEach((symbol, i) => {
     const kind = assetTypes[i] ?? 'stock';
     const code = quoteCode(symbol, kind);
-    if (kind === 'stock' && /^\d{5,6}$/.test(code)) stocks.add(code);
+    if (isListedFund(code)) {
+      if (!listed.has(code)) listed.set(code, new Set());
+      listed.get(code)!.add(kind);
+    } else if (kind === 'stock' && /^\d{5,6}$/.test(code)) stocks.add(code);
     else if (kind === 'stock' ? !/^[A-Z]{1,5}$/.test(code) : !/^\d{6}$/.test(code)) {
       errorDetails.push({ symbol: code, assetType: kind, reason: '代码暂不支持，已保留原价' });
     } else jobs.push(request([code], kind));
   });
+  const funds = [...listed.keys()];
+  for (let i = 0; i < funds.length; i += 8) jobs.push(request(funds.slice(i, i + 8), 'fund'));
   const codes = [...stocks];
   for (let i = 0; i < codes.length; i += 8) jobs.push(request(codes.slice(i, i + 8), 'stock'));
   await Promise.all(jobs);

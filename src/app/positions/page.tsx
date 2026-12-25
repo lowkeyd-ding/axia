@@ -9,7 +9,8 @@ import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
 import { useValuation,HistoryStatus } from '@/components/MarketHistory';
-import { refreshHoldings } from '@/lib/refreshHoldings';
+import RefreshSummary from '@/components/RefreshSummary';
+import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbolLookup';
 import type { Position, AssetType } from '@/types';
 import { ACCOUNT_TYPE_LABELS, ASSET_TYPES, ASSET_TYPE_CONFIG, isBankProduct } from '@/types';
@@ -64,7 +65,7 @@ function PositionsPageContent() {
   }, [positions, accounts, fxRates,ctx]);
 
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
+  const [refreshStatus, setRefreshStatus] = useState<RefreshReport | string | null>(null);
   const [importOpen,setImportOpen]=useState(()=>searchParams.get('import')==='1');
   const [importMessage,setImportMessage]=useState('');
   function closeImport() {
@@ -78,7 +79,6 @@ function PositionsPageContent() {
   const [symbolSuggestions, setSymbolSuggestions] = useState<SymbolInfo[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [refreshingSymbols, setRefreshingSymbols] = useState<Set<string>>(new Set());
-  const [priceUpdateToast, setPriceUpdateToast] = useState<{ success: number; failed: number } | null>(null);
   const suggestionRef = useRef<HTMLDivElement>(null);
   const symbolInputRef = useRef<HTMLInputElement>(null);
 
@@ -99,14 +99,6 @@ function PositionsPageContent() {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  // Clear toast after 3 seconds
-  useEffect(() => {
-    if (priceUpdateToast) {
-      const timer = setTimeout(() => setPriceUpdateToast(null), 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [priceUpdateToast]);
 
   const handleSymbolSearch = useCallback((query: string) => {
     if (query.length < 1) {
@@ -143,9 +135,8 @@ function PositionsPageContent() {
 
   const refresh = async (items: Position[]) => {
     try {
-      const result = await refreshHoldings(items);
-      setRefreshStatus(result.message);
-      if (result.success || result.failed) setPriceUpdateToast(result);
+      setRefreshStatus(null);
+      setRefreshStatus(await refreshHoldings(items));
     } catch {
       setRefreshStatus('行情更新中断，请重试');
     }
@@ -247,7 +238,6 @@ function PositionsPageContent() {
     if (result.success) {
       handleClose();
     } else {
-      setPriceUpdateToast({ success: 0, failed: 1 });
       window.alert(result.error || '删除失败');
     }
   };
@@ -319,36 +309,11 @@ function PositionsPageContent() {
 
   return (
     <div className="ledger-page">
-      {/* Price Update Toast */}
-      {priceUpdateToast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-3 rounded-lg shadow-xl bg-white/95 backdrop-blur border border-zinc-200">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 text-blue-600">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-              <span className="text-sm font-medium">更新成功 {priceUpdateToast.success}</span>
-            </div>
-            {priceUpdateToast.failed > 0 && (
-              <div className="flex items-center gap-1.5 text-amber-600">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-                <span className="text-sm">失败 {priceUpdateToast.failed}</span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       <header>
         <div className="max-w-4xl mx-auto px-4 py-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">持仓总览</h1>
-              {refreshStatus ? (
-                <p className="mt-1 text-xs text-zinc-500">{refreshStatus}</p>
-              ) : null}
               {positions.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
                   {([['账户净损益 · 今日',pnlStats.daily],['本月',pnlStats.monthly],['今年',pnlStats.yearly]] as const).map(([label,stat])=>(
@@ -393,7 +358,7 @@ function PositionsPageContent() {
           </div>
         </div>
       </header>
-      <div className="mx-auto w-full max-w-4xl px-4"><HistoryStatus/></div>
+      <div className="mx-auto w-full max-w-4xl px-4"><RefreshSummary report={refreshStatus}/><HistoryStatus/></div>
 
       {importOpen && <PositionImport account={filterAccount?.id} rates={fxRates} close={closeImport}
         done={(count,name)=>{setImportMessage('已向「'+name+'」导入 '+count+' 条持仓，账户现金未变。');closeImport();}}/>}

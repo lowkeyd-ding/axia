@@ -7,7 +7,8 @@ import Icon from '@/components/Icon';
 import PortfolioAssistant from '@/components/PortfolioAssistant';
 import { useResearchPortfolio } from '@/lib/hooks/useResearchPortfolio';
 import { useAuth } from '@/components/AuthProvider';
-import { refreshHoldings } from '@/lib/refreshHoldings';
+import RefreshSummary from '@/components/RefreshSummary';
+import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { useAppStore } from '@/lib/store';
 import { HistoryStatus } from '@/components/MarketHistory';
 import { useBenchmarkComparison } from '@/lib/hooks/useBenchmarkComparison';
@@ -50,13 +51,13 @@ export default function HomePage() {
   const benchmark = useBenchmarkComparison(snapshots, transfers);
 
   const [refreshing, setRefreshing] = useState(false);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<RefreshReport | string | null>(null);
   async function refresh() {
     if (refreshing) return;
     setRefreshing(true);
-    setStatus('');
+    setStatus(null);
     try {
-      setStatus((await refreshHoldings(positions)).message);
+      setStatus(await refreshHoldings(positions));
     } catch {
       setStatus('市值更新中断，请重试');
     } finally {
@@ -189,7 +190,7 @@ export default function HomePage() {
           </div>
         </div>
 
-        {!masked && status && <p role="status" className="mb-3 text-xs text-zinc-500">{status}</p>}
+        {!masked && <RefreshSummary report={status}/>}
         <div className="overview">
           <section className={money(totalStats.totalAssetsCNY).length > 12 ? 'wealth compact-art' : 'wealth'}>
             <svg viewBox="0 0 320 148" preserveAspectRatio="xMaxYMax meet" fill="none" aria-hidden="true">

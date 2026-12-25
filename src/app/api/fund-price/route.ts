@@ -1,3 +1,5 @@
+import { fetchTencentQuotes, listedFundQuote } from '@/lib/server/spotQuotes';
+import { isListedFund } from '@/lib/stockCode';
 import { NextRequest, NextResponse } from 'next/server';
 
 interface FundEstimate {
@@ -24,22 +26,7 @@ const SYMBOL_PATTERN = /^\d{6}(?:\.OF)?$/i;
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const priceCache = new Map<string, { price: NonNullable<FundPriceResult>; timestamp: number }>();
 
-type FundPriceResult = {
-  symbol: string;
-  name: string;
-  price: number;
-  change: number;
-  changePercent: number;
-  prevClose: number;
-  open: number;
-  high: number;
-  low: number;
-  volume: number;
-  timestamp: string;
-  source: 'fund';
-  dataTier: 'realtime' | 'estimate' | 'confirmed' | 'cached' | 'stale';
-  sourceLabel: string;
-} | null;
+type FundPriceResult = Awaited<ReturnType<typeof listedFundQuote> | ReturnType<typeof fetchOtcFund>>;
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}) {
   const controller = new AbortController();
@@ -49,43 +36,6 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}) {
   } finally {
     clearTimeout(timer);
   }
-}
-
-function isExchangeTradedFund(symbol: string) {
-  return /^(?:5\d{5}|1(?:5|6|8)\d{4})$/.test(symbol);
-}
-
-async function fetchListedFund(symbol: string) {
-  const marketId = symbol.startsWith('5') ? '1' : '0';
-  const response = await fetchWithTimeout(
-    `https://push2.eastmoney.com/api/qt/stock/get?secid=${marketId}.${symbol}&fields=f43,f44,f45,f46,f47,f58,f60`,
-    { headers: { Referer: 'https://quote.eastmoney.com', 'User-Agent': 'Mozilla/5.0' } }
-  );
-  if (!response.ok) return null;
-
-  const info = (await response.json())?.data;
-  const price = Number(info?.f43) / 1000;
-  const prevClose = Number(info?.f60) / 1000;
-  if (!Number.isFinite(price) || price <= 0) return null;
-
-  const base = Number.isFinite(prevClose) && prevClose > 0 ? prevClose : price;
-  const change = price - base;
-  return {
-    symbol,
-    name: info?.f58 || symbol,
-    price,
-    change,
-    changePercent: base > 0 ? (change / base) * 100 : 0,
-    prevClose: base,
-    open: Number(info?.f46) / 1000 || price,
-    high: Number(info?.f44) / 1000 || price,
-    low: Number(info?.f45) / 1000 || price,
-    volume: Number(info?.f47) || 0,
-    timestamp: new Date().toISOString(),
-    source: 'fund' as const,
-    dataTier: 'realtime' as const,
-    sourceLabel: '东方财富场内行情' as const,
-  };
 }
 
 async function fetchConfirmedNav(symbol: string) {
@@ -196,10 +146,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '包含无效的基金代码' }, { status: 400 });
   }
 
+  const listed = fetchTencentQuotes(symbols.filter(isListedFund));
   const settled = await Promise.all(symbols.map(async (symbol) => {
     try {
-      const price = isExchangeTradedFund(symbol)
-        ? await fetchListedFund(symbol)
+      const price = isListedFund(symbol)
+        ? await listedFundQuote(symbol, (await listed).get(symbol))
         : await fetchOtcFund(symbol);
       if (price) {
         priceCache.set(symbol, { price, timestamp: Date.now() });
@@ -242,5 +193,5 @@ export async function GET(request: NextRequest) {
     success: prices.length > 0,
     prices,
     errors: errors.length ? errors : undefined,
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

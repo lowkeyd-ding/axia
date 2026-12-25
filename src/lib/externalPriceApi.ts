@@ -1,4 +1,4 @@
-import { mainlandStock } from './stockCode';
+import { isListedFund, mainlandStock } from './stockCode';
 /**
  * Client-side stock price fetchers.
  * Ported from src/app/api/price/route.ts so static export can drop /api/price.
@@ -245,30 +245,36 @@ async function fetchFromEastMoney(symbol: string, exchange: string): Promise<Pri
   }
 }
 
-async function fetchFundFromEastMoney(symbol: string): Promise<PriceData | null> {
+export async function fetchFundFromEastMoney(symbol: string): Promise<PriceData | null> {
   // Determine market: SH funds start with 5, SZ funds start with 1 or 15
   const upper = symbol.toUpperCase();
   const marketId = /^5\d{5}$/.test(upper) ? '1' : '0';
-  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${marketId}.${symbol}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60`;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${marketId}.${symbol}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86`;
 
   try {
     const response = await fetch(url, {
       headers: { Referer: 'https://quote.eastmoney.com', 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(3500), cache: 'no-store'
     });
 
     if (!response.ok) return null;
     const data = await response.json();
     const info = data?.data;
-    if (!info || !info.f43) return null;
+    if (!info || !info.f43 || (info.f57 && info.f57 !== symbol)) return null;
+    const decimals = info.f59 ?? 3;
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 5) return null;
+    const scale = 10 ** decimals;
+    const observed = Number(info.f86) * 1000;
+    if (observed > Date.now() + 60000) return null;
+    const dated = observed > Date.UTC(1990,0,1);
 
-    const price = info.f43 / 1000;
-    const prevClose = info.f60 ? info.f60 / 1000 : price;
-    const high = info.f44 ? info.f44 / 1000 : price;
-    const low = info.f45 ? info.f45 / 1000 : price;
-    const open = info.f46 ? info.f46 / 1000 : price;
+    const price = info.f43 / scale;
+    const prevClose = info.f60 ? info.f60 / scale : price;
+    const high = info.f44 ? info.f44 / scale : price;
+    const low = info.f45 ? info.f45 / scale : price;
+    const open = info.f46 ? info.f46 / scale : price;
 
-    if (!price || price === 0) return null;
+    if (!Number.isFinite(price) || price <= 0) return null;
 
     const change = price - prevClose;
     const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
@@ -284,7 +290,8 @@ async function fetchFundFromEastMoney(symbol: string): Promise<PriceData | null>
       high,
       low,
       volume: info.f47 || 0,
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(dated ? observed : Date.now()).toISOString(),
+      sourceLabel: dated ? '东方财富场内行情' : '东方财富场内行情 · 获取时间',
       source: 'fund'
     };
   } catch {
@@ -296,7 +303,7 @@ export function getExchange(symbol: string): string {
   const upper = symbol.toUpperCase();
   if (/\.OF$/i.test(upper)) return 'FUND_OF';
   // Exchange-traded funds: 5xxxxx (SH), 15xxxx/16xxxx/18xxxx (SZ).
-  if (/^(?:5\d{5}|1(?:5|6|8)\d{4})$/.test(upper)) return 'FUND';
+  if (isListedFund(upper)) return 'FUND';
   // OTC fund codes: 6-digit codes that don't match A-share stock patterns.
   if (/^\d{6}$/.test(upper) && !mainlandStock(upper)) return 'FUND_OTC';
   if (/^[023]\d{5}$/.test(upper)) return 'SZ';

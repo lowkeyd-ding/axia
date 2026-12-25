@@ -7,7 +7,8 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAppStore } from '@/lib/store';
 import { getPositionCurrency, rateOf, validRate } from '@/lib/fx';
-import { refreshHoldings } from '@/lib/refreshHoldings';
+import RefreshSummary from '@/components/RefreshSummary';
+import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { useFxRates } from '@/lib/hooks/useFxRates';
 import { ACCOUNT_TYPE_LABELS, ASSET_TYPE_CONFIG, isBankProduct, type AssetType } from '@/types';
 import { formatCurrency, formatDualCurrency, formatNumber, formatPercent } from '@/utils/format';
@@ -21,7 +22,7 @@ export default function PositionDetailClient() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const { valuation, loading } = useFxRates();
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<RefreshReport | string | null>(null);
   const position = positions.find((p) => p.id === positionId);
   const account = position ? accounts.find((a) => a.id === position.accountId) : undefined;
   const positionTrades = position
@@ -39,7 +40,8 @@ export default function PositionDetailClient() {
 
     setIsRefreshing(true);
     try {
-      setStatus((await refreshHoldings([position])).message);
+      setStatus(null);
+      setStatus(await refreshHoldings([position]));
     } catch {
       setStatus('更新中断，请重试');
     } finally {
@@ -285,7 +287,7 @@ export default function PositionDetailClient() {
                     <span className="block text-xs text-zinc-500">{valuation.sources?.[currency]}</span></>
                     : loading ? '正在获取汇率…' : currency + ' 汇率暂缺'}
                 </p>}
-                {status && <p role="status" className="mt-1 text-xs text-zinc-500">{status}</p>}
+                <RefreshSummary report={status}/>
               </div>
             </div>
           </div>
