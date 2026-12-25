@@ -22,6 +22,13 @@ export async function verifyLegacyUser(id: string, email: string, password: stri
     return data.user.factors?.some(factor => factor.status === 'verified')
       ? 'mfa_required' : 'verified';
   } finally {
-    await auth.signOut({scope:'local'});
+    // Cleanup is best-effort. Never log the provider payload, user or session.
+    const warning = 'Legacy sign-in session cleanup failed';
+    try {
+      const { error } = await auth.signOut({ scope: 'local' });
+      if (error) console.warn(warning);
+    } catch {
+      console.warn(warning);
+    }
   }
 }

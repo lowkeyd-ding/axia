@@ -66,4 +66,23 @@ describe('legacy sign-in', () => {
     expect((await signIn()).status).toBe(200);
     expect(session.setSessionCookie).toHaveBeenCalledOnce();
   });
+  it.each(['throw', 'return'])('retains success on signOut %s without exposing provider details', async mode => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = new Error('sensitive provider detail');
+    if (mode === 'throw') auth.signOut.mockRejectedValue(error);
+    else auth.signOut.mockResolvedValue({ error });
+    auth.signInWithPassword.mockResolvedValue({ data: { user: { ...identity, factors: [] }, session: {} } });
+    const response = await signIn();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ user });
+    expect(session.setSessionCookie).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([['Legacy sign-in session cleanup failed']]);
+  });
+
+  it('preserves MFA denial when cleanup throws', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    auth.signOut.mockRejectedValue(new Error('network outage'));
+    expect((await signIn()).status).toBe(403);
+    expect(session.createSession).not.toHaveBeenCalled();
+  });
 });
