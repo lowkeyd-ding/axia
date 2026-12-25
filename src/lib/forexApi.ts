@@ -14,7 +14,19 @@ const SINA_CODES = [
 export interface RateResult {
   code: string;
   rate: number;
+  date: string;
   updateTime: string;
+}
+
+function quoteDate(fields: string[]) {
+  // Current format separates Shanghai time (0) and the quote date (17).
+  // Older rows carry the entire timestamp in the first field.
+  const date = fields[17]?.trim();
+  if (date) return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+  const parts = fields[0]?.match(/^(\d{1,2})\/([A-Za-z]{3})\/(\d{4})\s/);
+  if (!parts) return;
+  const month = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ').indexOf(parts[2].toLowerCase()) + 1;
+  if (month) return [parts[3], String(month).padStart(2, '0'), parts[1].padStart(2, '0')].join('-');
 }
 
 export async function fetchSinaForexRates(): Promise<RateResult[]> {
@@ -50,12 +62,15 @@ export async function fetchSinaForexRates(): Promise<RateResult[]> {
       if (!code) continue;
 
       const fields = match[2].split(',');
-      const sellRate = parseFloat(fields[2]);
-      if (!isNaN(sellRate) && sellRate > 0) {
+      const date = quoteDate(fields);
+      if (!date) continue;
+      const sellRate = Number(fields[2]);
+      if (Number.isFinite(sellRate) && sellRate > 0) {
         results.push({
           code,
           rate: sellRate,
-          updateTime: fields[0] || new Date().toISOString(),
+          date,
+          updateTime: fields[17]?.trim() ? [date, fields[0]].filter(Boolean).join(' ') : fields[0],
         });
       }
     }

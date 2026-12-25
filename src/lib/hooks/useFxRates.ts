@@ -23,8 +23,7 @@ export function refreshFxRates(): Promise<FxRates> {
   pending ??= fetch('/api/rates', { cache: 'no-store', signal: AbortSignal.timeout(11000) })
     .then(async response => {
       if (!response.ok) return emptyRates();
-      const data: FxRates = await response.json();
-      return { ...data, asOf: data.asOf ?? getBusinessDate() };
+      return await response.json() as FxRates;
     })
     .catch(emptyRates)
     .then(next => {

@@ -113,7 +113,9 @@ export async function getFxRates(): Promise<FxRates> {
   const references: NonNullable<FxRates['references']> = {};
   const result: FxRates = { ...emptyRates(), sources, references, asOf: today };
   for (const r of forex) {
-    if (r.code === 'HKD' || !validRate(r.rate)) continue;
+    // Only same-day quotes may enter the ledger. HKD remains BOC-only.
+    // Older quotes can feed display estimates, never transaction or snapshot rates.
+    if (r.code === 'HKD' || r.date !== today || !validRate(r.rate)) continue;
     Object.assign(result, { [r.code]: r.rate });
     sources[r.code] = '新浪外汇 ' + r.updateTime;
   }

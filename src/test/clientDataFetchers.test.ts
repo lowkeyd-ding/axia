@@ -26,6 +26,7 @@ hq_str_fx_sgbpcny="27/Mar/2026 00:00,9.120,9.150,9.110,9.160,0.010,0.020"
     const result = await fetchSinaForexRates();
 
     expect(result).toHaveLength(5);
+    expect(result.every(row => row.date === '2026-03-27')).toBe(true);
     expect(result.map((r) => r.code)).toEqual(['HKD', 'USD', 'EUR', 'JPY', 'GBP']);
     expect(result.find((r) => r.code === 'USD')?.rate).toBeCloseTo(7.265, 3);
     expect(result.find((r) => r.code === 'JPY')?.rate).toBeCloseTo(0.048, 3);
