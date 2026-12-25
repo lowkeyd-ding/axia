@@ -1,15 +1,12 @@
 name: Deploy to Vercel
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+  workflow_call:
 
 jobs:
   deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency: axia-production
     runs-on: ubuntu-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -27,9 +24,6 @@ jobs:
 
       - name: Install Vercel CLI
         run: npm install -g vercel
-
-      - name: Run tests
-        run: npm run test:run
 
       - name: Build Project
         run: npm run build
