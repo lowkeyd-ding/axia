@@ -29,6 +29,43 @@ describe('independent coverage per return period',()=>{
     expect(compute([valid,manual],[...prices,...quotes]).daily).toEqual({change:1200,changePercent:24});
   });
 
+  it('retains zero and nonzero returns with no cash gain across all three periods',()=>{
+    const skipped = [manual.name];
+    expect(compute([valid,manual])).toEqual({
+      daily:{change:200,changePercent:20,excluded:skipped},
+      monthly:{change:0,changePercent:0,excluded:skipped},
+      yearly:{change:-300,changePercent:-20,excluded:skipped},
+    });
+  });
+
+  const roundTrip = (day:string, exit:number):Trade[] => {
+    const row={...order,positionId:valid.id,assetType:valid.assetType,symbol:valid.symbol,
+      name:valid.name,executedAt:day,createdAt:day,fees:0,quantity:10};
+    return [{...row,id:'b',type:'buy',price:100,total:1000},
+      {...row,id:'s',type:'sell',price:exit,total:exit*10}];
+  };
+
+  it('ignores an old closed holding and zero-amount records when all live quotes are missing',()=>{
+    const rows=roundTrip('2025-01-02',100);
+    const stats=computeAccountPnLRaw('a',[manual],[{...account,balance:1000}],rates,prices,rows,{
+      cashAdjustments:[{id:'d',accountId:'a',symbol:valid.symbol,category:'dividend',
+        currency:'CNY',amount:0,createdAt:now,occurredAt:now}],
+    });
+    for (const result of Object.values(stats)) {
+      expect(result.change).toBeNaN();
+      expect(result.changePercent).toBeNaN();
+      expect(result.excluded).toEqual([manual.name]);
+    }
+  });
+
+  it.each([100,120])('counts actual in-period cash flows even when sold flat at %s',exit=>{
+    const gain=(exit-100)*10;
+    const stats=computeAccountPnLRaw('a',[manual],[{...account,balance:1000+gain}],rates,prices,roundTrip(now,exit));
+    for (const result of Object.values(stats)) {
+      expect(result).toEqual({change:gain,changePercent:gain/10,excluded:[manual.name]});
+    }
+  });
+
   it('does not fabricate a return from idle cash when all quotes are missing',()=>{
     const all=computeAccountPnLRaw('a',[manual],[{...account,balance:1000}],rates);
     expect(all.daily.change).toBeNaN();

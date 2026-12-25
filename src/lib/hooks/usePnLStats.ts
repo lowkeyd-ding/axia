@@ -137,7 +137,11 @@ function calculate(positions: Position[],accounts: Account[],rates: FxRates,pric
         excluded.push(p.name || p.symbol || '未命名持仓');
         continue;
       }
-      if (opening || p.quantity || orders.length || related.length) included++;
+      // A flat round trip still has real flows. Empty rows on an old closed
+      // position must not turn an otherwise unpriced period into a 0% return.
+      if (opening || ending || funding || proceeds ||
+          orders.some(t => !t.inKind && Math.abs(cashDelta(t)) > 0) ||
+          related.some(a => Math.abs(signedAdjustment(a)) > 0)) included++;
       base+=opening;
       change+=ending-opening+proceeds-funding;
       if (single) invested+=funding+purchases;
