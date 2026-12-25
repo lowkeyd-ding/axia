@@ -17,9 +17,19 @@ export async function POST(request: Request) {
       [email],
     );
     const user = found.rows[0];
-    const valid = user && (user.password_hash === legacyProvider
-      ? await verifyLegacyUser(user.id, email, password)
-      : await bcrypt.compare(password, user.password_hash));
+    let valid = false;
+    if (user?.password_hash === legacyProvider) {
+      const result = await verifyLegacyUser(user.id, email, password);
+      if (result === 'mfa_required') {
+        return Response.json({
+          code: 'legacy_mfa_required',
+          error: '旧账号已开启多因素认证（MFA）。新版暂不支持第二步验证，请联系 AXIA 管理员核验身份并协助迁移账号。请勿提供密码或验证码。',
+        }, { status: 403 });
+      }
+      valid = result === 'verified';
+    } else if (user) {
+      valid = await bcrypt.compare(password, user.password_hash);
+    }
     if (!valid) return Response.json({ error: '邮箱或密码错误' }, { status: 401 });
 
     const result = await withTransaction(async (client) => {

@@ -4,7 +4,9 @@ import { createClient } from '@supabase/supabase-js';
 // or password hash between user tables. Only the original, verified user can sign in.
 export const legacyProvider = '!supabase-auth';
 
-export async function verifyLegacyUser(id: string, email: string, password: string) {
+export type LegacyResult = 'verified' | 'invalid' | 'mfa_required';
+
+export async function verifyLegacyUser(id: string, email: string, password: string): Promise<LegacyResult> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !/^https:\/\/[a-z0-9]+\.supabase\.co\/?$/.test(url) || !key) {
@@ -14,10 +16,11 @@ export async function verifyLegacyUser(id: string, email: string, password: stri
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   }).auth;
   const { data, error } = await auth.signInWithPassword({email, password});
-  if (error || !data.user || !data.session) return false;
+  if (error || !data.user || !data.session) return 'invalid';
   try {
-    return data.user.id === id && !!data.user.email_confirmed_at
-      && !data.user.factors?.some(factor => factor.status === 'verified');
+    if (data.user.id !== id || !data.user.email_confirmed_at) return 'invalid';
+    return data.user.factors?.some(factor => factor.status === 'verified')
+      ? 'mfa_required' : 'verified';
   } finally {
     await auth.signOut({scope:'local'});
   }
