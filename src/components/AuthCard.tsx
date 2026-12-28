@@ -1,6 +1,7 @@
 'use client';
 
-import Link from 'next/link';
+import Brand from './Brand';
+import Icon from './Icon';
 
 /**
  * Auth 页面共用的卡片壳：标题、可选副标题、模式切换链接。
@@ -18,21 +19,31 @@ export default function AuthCard({
   children: React.ReactNode;
 }) {
   return (
-    <div className="w-full max-w-sm">
-      <div className="text-center mb-8">
-        <Link href="/" className="inline-flex items-center gap-2">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center font-bold text-white shadow-lg shadow-blue-500/25">
-            <span className="text-base">AX</span>
-          </div>
-          <span className="text-xl font-semibold text-zinc-900">AXIA</span>
-        </Link>
-        <p className="text-zinc-500 text-sm mt-3">{title}</p>
-        {subtitle ? <p className="text-zinc-400 text-xs mt-1">{subtitle}</p> : null}
+    <div className="auth-scene">
+      <div className="auth-art" aria-hidden="true">
+        <div className="tile ocean"><div><Icon name="wallet"/>我的账户
+          <span className="tile-list">银行账户<i/>证券账户<i/></span>
+        </div></div>
+        <div className="tile sky"><div><Icon name="chart"/>资产走势
+          <svg viewBox="0 0 130 48" width="100%" fill="none">
+            <path d="M0 44 16 37 26 38 44 25 58 30 72 18 86 22 100 11 113 13 128 3V48H0Z" fill="#fff" opacity=".24"/>
+            <path d="M0 44 16 37 26 38 44 25 58 30 72 18 86 22 100 11 113 13 128 3" stroke="white" strokeWidth="2"/>
+          </svg>
+        </div></div>
+        <div className="tile sand"><div><Icon name="snapshot"/>月末快照
+          <span className="tile-bars">{[43,61,52,72,85,100].map(h=><i key={h} style={{height:h+'%'}}/>)}</span>
+        </div></div>
+        <div className="tile lilac"><div><Icon name="fund"/>资产分布
+          <span className="tile-list">股票<i/>基金<i/></span>
+        </div></div>
       </div>
-
-      <div className="bg-white border border-zinc-200 rounded-2xl p-6 shadow-sm">{children}</div>
-
-      {footer ? <div className="text-center text-sm text-zinc-600 mt-4">{footer}</div> : null}
+      <div className="auth-center">
+        <Brand/>
+        <h1>{title}</h1>
+        {subtitle && <p className="mt-2 text-sm text-zinc-500">{subtitle}</p>}
+        <div className="auth-form">{children}</div>
+        {footer && <div className="mt-6 text-sm text-zinc-600">{footer}</div>}
+      </div>
     </div>
   );
 }
@@ -50,4 +61,4 @@ export const inputClass =
   'w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent';
 
 export const buttonClass =
-  'w-full py-2.5 bg-blue-500 hover:bg-blue-600 disabled:bg-blue-300 text-white font-medium rounded-xl text-sm transition-colors';
+  'w-full py-2.5 bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-400 text-white font-medium rounded-xl text-sm transition-colors';

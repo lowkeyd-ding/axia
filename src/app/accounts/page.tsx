@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { getBusinessDate, ledgerDate } from '@/lib/businessDate';
 import Link from 'next/link';
+import { getPnLColor } from '@/config/colors';
 import Icon from '@/components/Icon';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
@@ -610,9 +611,7 @@ export default function AccountsPage() {
                 onClick={() => setIsDataModalOpen(true)}
                 className="flex items-center gap-2 px-3 py-1.5 text-sm text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors"
               >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                </svg>
+                <Icon name="storage" size={16}/>
                 数据管理
               </button>
               <button className="primary" onClick={() => setIsModalOpen(true)}>＋ 添加账户</button>
@@ -705,7 +704,7 @@ export default function AccountsPage() {
                 >
                   {/* Clickable header */}
                   <div
-                    className="w-full p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 justify-between"
+                    className="account-row"
                   >
                     <button aria-expanded={isExpanded} onClick={() => toggleAccount(account.id)}
                     className="min-w-0 flex-1 text-left"
@@ -777,12 +776,12 @@ export default function AccountsPage() {
                       </div>
                     </div>
                     </button>
-                    <div className="w-full sm:w-1/2 max-w-[520px] flex items-center justify-end gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-sm">
+                    <div className="account-metrics">
                       <div className="min-w-0 flex-1 flex flex-col items-end text-right max-sm:items-start max-sm:text-left">
                         <p className="w-full break-all text-lg font-semibold text-zinc-900">
                           {formatNativeAmount(totalAssetsNative, account.currency)}
                         </p>
-                        <p className="w-full truncate mt-0.5 text-[11px] text-zinc-400">
+                        <p className="w-full break-all mt-0.5 text-xs text-zinc-500">
                           {account.currency !== 'CNY' && `折算人民币 ${formatCurrency(totalAssets)}`}
                         </p>
                         <div className="w-full flex flex-wrap items-center sm:justify-end gap-2 text-xs text-zinc-500">
@@ -794,17 +793,16 @@ export default function AccountsPage() {
                           <span className="text-zinc-300">|</span>
                           <span>余额 {formatNativeAmount(balanceNative, account.currency)}</span>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center justify-end gap-3 text-xs">
+                        <div className="mt-2 flex flex-wrap items-center sm:justify-end gap-x-3 gap-y-1 text-xs">
                           {(() => {
                             const pnl = accountPnLMap.get(account.id);
                             if (!pnl || Object.values(pnl).every(stat => stat.change === 0 && !stat.excluded?.length)) return null;
-                            const pnlColor = (v: number) => v >= 0 ? 'text-red-500' : 'text-green-500';
                             return (
                               <>
                                 {([['今',pnl.daily],['月',pnl.monthly],['年',pnl.yearly]] as const).map(([label,stat])=>(
                                   <span key={label}>
                                     <span className="text-zinc-400">{label}</span>{' '}
-                                    <span className={pnlColor(stat.change)}>{formatCurrency(stat.change, 'CNY')}</span>
+                                    <span className={getPnLColor(stat.change)}>{formatCurrency(stat.change, 'CNY')}</span>
                                     {stat.excluded && <span className="ml-1 text-zinc-500">已跳过 {stat.excluded.length} 项</span>}
                                   </span>
                                 ))}

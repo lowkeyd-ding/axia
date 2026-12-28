@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import AssetTrend from '@/components/AssetTrend';
 import { usePrivacy } from '@/components/Privacy';
 import Icon from '@/components/Icon';
 import PortfolioAssistant from '@/components/PortfolioAssistant';
@@ -161,7 +162,9 @@ export default function HomePage() {
   const { localOnly } = useAuth();
   const money = (amount: number) => masked ? '••••' : formatCurrency(amount);
   const dateLabel = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' }).format(new Date());
-  const colors = ['var(--color-blue-500)', '#82cffa', '#f5bc68', '#9aaec1'];
+  const colors = ['#339cf4', '#8ccffb', '#ffb963', '#a1a8b5'];
+  const [whole, cents] = money(totalStats.totalAssetsCNY).split('.');
+  const month = pnlStats.monthly;
   let offset = 0;
   const segments = assetAllocations.map((item, index) => {
     const start = offset;
@@ -177,66 +180,59 @@ export default function HomePage() {
   return (
     <div className="dashboard">
       <main className="shell pb-8">
-        <div className="flex flex-wrap items-center justify-between gap-2 py-6 md:py-8">
-          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-5">
+        <header className="dashboard-heading">
+          <div className="flex items-center gap-4">
             <h1>资产总览</h1>
-            <span className="flex items-center gap-2 text-xs text-zinc-500 sm:text-sm"><Icon name="date" size={16}/>{dateLabel}</span>
+            <span className="today">{dateLabel}</span>
           </div>
-          <div className="flex items-center gap-2">
-            {accounts.length > 0 && <button className="secondary" onClick={refresh} disabled={refreshing}>
+          <div className="flex gap-2">
+            <Link href="/accounts?data=1" className="secondary" aria-label="数据管理" title="数据管理">
+              <Icon name="storage" size={16}/><span className="hidden sm:inline">数据管理</span>
+            </Link>
+            {accounts.length > 0 && <button className="primary" onClick={refresh} disabled={refreshing}>
+              <span className={refreshing ? 'animate-spin' : ''}><Icon name="refresh" size={16}/></span>
               {refreshing ? '刷新中…' : '刷新市值'}
             </button>}
-            <Link href="/accounts?data=1" className="secondary"><Icon name="storage" size={16}/>数据管理</Link>
           </div>
-        </div>
+        </header>
 
         {!masked && <RefreshSummary report={status}/>}
         <div className="overview">
-          <section className={money(totalStats.totalAssetsCNY).length > 12 ? 'wealth compact-art' : 'wealth'}>
-            <svg viewBox="0 0 320 148" preserveAspectRatio="xMaxYMax meet" fill="none" aria-hidden="true">
-              <defs>
-                <linearGradient id="horizon">
-                  <stop stopColor="#a7dafe" stopOpacity="0"/>
-                  <stop offset="1" stopColor="#a7dafe" stopOpacity=".82"/>
-                </linearGradient>
-              </defs>
-              <circle cx="250" cy="50" r="23" fill="#fff" opacity=".83"/>
-              <path d="M8 112 Q55 106 96 86 T180 89 Q216 102 247 80 T320 64 V113Z" fill="url(#horizon)" opacity=".65"/>
-              <path d="M65 112 Q130 82 190 99 T270 94 Q297 83 320 86 V113Z" fill="url(#horizon)"/>
-              <path d="M10 113H320" stroke="url(#horizon)" strokeWidth="1.5"/>
-              <path d="M107 125h42m27 8h32m27-12h44m11 9h25" stroke="#8dcbf5" strokeWidth="1.6" strokeLinecap="round"/>
-              <path d="M195 30V105" stroke="#4e9bce" strokeWidth="2" strokeLinecap="round"/>
-              <path d="M190 38 149 99Q168 94 190 99Z" fill="white"/>
-              <path d="M200 47Q222 71 229 99H200Z" fill="#50b7fb"/>
-              <path d="M145 103H236L224 113H159Z" fill="#2998e4"/>
-              <path d="M196 30V40L213 35Z" fill="#ffbd65"/>
-              <path d="M99 47q7-1 11 5 3-6 10-7m6-13q5 0 8 4 3-5 8-6" stroke="#77b9e7" strokeWidth="1.8" strokeLinecap="round"/>
-            </svg>
+          <section className="panel wealth">
             <div>
-              <div className="balance-label flex items-center gap-2 text-sm">
+              <div className="balance-label">
                 总资产（CNY）
                 <button aria-label={masked ? '显示全站金额' : '隐藏全站金额'} title={masked ? '显示全站金额' : '隐藏全站金额'} className="p-1" onClick={() => setMasked(!masked)}><Icon name={masked ? 'hidden' : 'eye'} /></button>
               </div>
-              <strong>{money(totalStats.totalAssetsCNY)}</strong>
+              <strong className={whole.length > 10 ? 'long-amount' : ''}>{whole}{cents && <span>.{cents}</span>}</strong>
+              {!masked && accounts.length > 0 && <a href="#performance" className="monthly">
+                本月净收益
+                <b className={getPnLColor(month.change)}>{formatCurrency(month.change,'CNY',{showSign:true})}</b>
+                {Number.isFinite(month.changePercent) && <span className={getPnLColor(month.change)}>{formatPercent(month.changePercent)}</span>}
+                {month.excluded && <span>已跳过 {month.excluded.length} 项</span>}
+                <Icon name="right" size={14}/>
+              </a>}
             </div>
-            <dl>
+            {!masked && accounts.length > 0 && <AssetTrend records={snapshots} current={totalStats.totalAssetsCNY}/>}
+            <dl className={[totalStats.totalCashCNY,totalStats.totalInvestCNY,totalStats.knownInvest,totalStats.assetPnL]
+              .some(value => money(value).length > 11) ? 'wide-values' : undefined}>
               <div><dt>可用现金</dt><dd>{money(totalStats.totalCashCNY)}</dd></div>
               <div>{!Number.isFinite(totalStats.totalInvestCNY) && totalStats.knownCount > 0
                 ? <><dt>已折算持仓小计</dt><dd>{money(totalStats.knownInvest)}</dd></>
                 : <><dt>持仓市值</dt><dd>{money(totalStats.totalInvestCNY)}</dd></>}</div>
-              <div><dt>持仓价差</dt><dd>{!masked && totalStats.assetPnL > 0 && '+'}{money(totalStats.assetPnL)}</dd></div>
+              <div><dt>持仓价差</dt><dd className={masked ? undefined : getPnLColor(totalStats.assetPnL)}>{!masked && totalStats.assetPnL > 0 && '+'}{money(totalStats.assetPnL)}</dd></div>
             </dl>
           </section>
-          <section className="panel">
+          <section className="panel distribution">
             <div className="flex items-center justify-between">
               <h2>资产分布</h2>
               <button onClick={openAllocationEditor} className="flex items-center gap-1.5 text-sm text-blue-600"><Icon name="target" size={16}/>{activeTargetAllocation ? '编辑目标' : '设置目标'}</button>
             </div>
-            <div className="mt-6 flex items-center justify-between gap-5">
+            <div className="allocation-body">
               <div className="allocation-chart" style={{background: offset > 0 ? 'conic-gradient(' + segments.join(',') + ')' : 'var(--color-zinc-100)'}}>
                 <div><b className="text-xl font-semibold text-zinc-900">{positions.length}</b>笔持仓</div>
               </div>
-              <div className="flex-1 space-y-3.5">
+              <div className="legend">
                 {assetAllocations.map((item, index) => (
                   <div key={item.type} className="flex items-center gap-2 text-sm text-zinc-600" title={money(item.value)}>
                     <span className="size-2.5 rounded-full" style={{background:colors[index]}}/>{item.name}
@@ -257,9 +253,9 @@ export default function HomePage() {
                   sum + convertToAccountCNY(p.currentPrice * p.quantity, getPositionCurrency(p.symbol, p.assetType, p.currency, account.currency), 'CNY', fxRates),
                   convertToAccountCNY(account.balance, account.currency, 'CNY', fxRates));
                 return <Link key={account.id} className="action-row" href={'/positions?account=' + encodeURIComponent(account.id)}>
-                  <span><Icon name="wallet"/></span>
+                  <span data-kind={account.type}><Icon name={account.type === 'bank' ? 'bank' : account.type === 'securities' ? 'chart' : account.type === 'fund' ? 'fund' : 'wallet'}/></span>
                   <div className="min-w-0 flex-1"><p className="truncate">{account.name}</p><p className="text-xs font-normal text-zinc-500">{account.currency}</p></div>
-                  {money(value)}<Icon name="right" size={15}/>
+                  <span className="account-value">{money(value)}</span><Icon name="right" size={15}/>
                 </Link>;
               })}
               <Link className="mt-3 block text-sm text-blue-600" href="/accounts">管理全部账户 →</Link>
@@ -285,7 +281,7 @@ export default function HomePage() {
             <h2>快捷操作</h2>
             <div className="mt-3">
               {shortcuts.map(item => <Link key={item.href} href={item.href} className="action-row">
-                <span><Icon name={item.icon}/></span>{item.label}
+                <span data-kind={item.icon}><Icon name={item.icon}/></span>{item.label}
                 <span className="text-xs font-normal text-zinc-500">{item.hint}</span><Icon name="right" size={16}/>
               </Link>)}
             </div>
@@ -316,7 +312,7 @@ export default function HomePage() {
         )}
 
         {accounts.length>0 && <>
-        <section className="min-w-0 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm sm:p-6">
+        <section id="performance" className="panel scroll-mt-20">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold text-zinc-900">投资表现</h2>
             {snapshots.length >= 2 && <span className="text-xs text-zinc-500">{snapshots.at(-1)?.date} 至 {snapshots[0].date}</span>}

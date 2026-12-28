@@ -319,7 +319,7 @@ function PositionsPageContent() {
                   {([['账户净损益 · 今日',pnlStats.daily],['本月',pnlStats.monthly],['今年',pnlStats.yearly]] as const).map(([label,stat])=>(
                     <span key={label} className="text-zinc-500">
                       {label}{' '}
-                      <span className={`font-medium ${stat.change >= 0 ? 'text-red-500' : 'text-green-500'}`}>
+                      <span className={`font-medium ${getPnLColor(stat.change)}`}>
                         {formatDualCurrency(stat.change,'CNY')}{Number.isFinite(stat.changePercent) && ' ('+formatPercent(stat.changePercent)+')'}
                       </span>
                       {stat.excluded && <span className="ml-1">已跳过 {stat.excluded.length} 项</span>}
@@ -358,7 +358,7 @@ function PositionsPageContent() {
           </div>
         </div>
       </header>
-      <div className="mx-auto w-full max-w-4xl px-4"><RefreshSummary report={refreshStatus}/><HistoryStatus/></div>
+      <div className="shell"><RefreshSummary report={refreshStatus}/><HistoryStatus/></div>
 
       {importOpen && <PositionImport account={filterAccount?.id} rates={fxRates} close={closeImport}
         done={(count,name)=>{setImportMessage('已向「'+name+'」导入 '+count+' 条持仓，账户现金未变。');closeImport();}}/>}
@@ -457,7 +457,7 @@ function PositionsPageContent() {
 
                     <div className="w-full sm:w-1/2 max-w-[520px] flex items-center justify-end gap-3">
                       <div className="min-w-0 flex-1 flex flex-col sm:items-end items-start sm:text-right">
-                        <div className="flex items-center justify-end gap-1.5 mb-0.5">
+                        <div className="flex flex-wrap items-center sm:justify-end gap-1.5 mb-0.5">
                           <p className="text-base font-medium text-zinc-900">
                             {position.assetType === 'fund' 
                               ? position.currentPrice.toFixed(4)
@@ -469,7 +469,7 @@ function PositionsPageContent() {
                             </span>
                           )}
                         </div>
-                        <p className="w-full truncate text-[11px] text-zinc-400 leading-5">
+                        <p className="w-full break-words text-xs text-zinc-500 leading-5">
                           数量 {position.quantity.toLocaleString('zh-CN')} · 总额 {formatNativeAmount(position.currentPrice * position.quantity, currency)}
                         </p>
                         {currency !== 'CNY' && <p className="text-xs text-zinc-500">

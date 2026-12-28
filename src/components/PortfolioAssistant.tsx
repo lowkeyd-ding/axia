@@ -22,7 +22,7 @@ export default function PortfolioAssistant({brief}:{brief:Brief}) {
     : top.name+' 占投资资产的 '+share(top.value,invested)+'，占总资产的 '+share(top.value,total)+'。';
   const local = expanded && usable;
   const prompt = '结合我的资产分布和目标，哪些风险值得优先关注？';
-  return <section aria-label="资产配置助手" className="my-5 rounded-2xl border border-blue-100 bg-linear-to-br from-blue-50 via-white to-white px-5 py-5 shadow-sm sm:px-7">
+  return <section aria-label="资产配置助手" className="panel my-5">
     <div className="flex flex-wrap items-center justify-between gap-4">
       <div className="min-w-0 flex-1 basis-80">
         <div className="flex items-center gap-2">
@@ -30,7 +30,7 @@ export default function PortfolioAssistant({brief}:{brief:Brief}) {
             <path fill="#168cd8" d="M10 3Q11.4 11 19 12.5Q11.4 14 10 22Q8.4 14 1 12.5Q8.4 11 10 3"/>
             <path fill="#67bfff" d="M18 0Q19 4.5 23 5.5Q19 6.5 18 11Q17 6.5 13 5.5Q17 4.5 18 0"/>
           </svg>
-          <h2 className="text-lg font-semibold text-blue-900">资产配置助手</h2>
+          <h2 className="text-lg font-semibold text-zinc-900">资产配置助手</h2>
           <span className="rounded bg-blue-100 px-2 py-0.5 text-xs text-blue-800">{online?'DeepSeek 对话':'本地分析'}</span>
         </div>
         <p className="mt-2 text-sm leading-6 break-words text-zinc-800">

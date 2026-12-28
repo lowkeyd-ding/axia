@@ -401,7 +401,7 @@ export default function TradesPage() {
               <button onClick={openAdjustment} className="px-4 py-2 bg-white hover:bg-blue-50 text-zinc-700 border border-zinc-300 rounded-lg text-sm font-medium">收益/费用</button>
               <button
                 onClick={() => openAddModal('buy')}
-                className="flex items-center gap-2 px-4 py-2 bg-blue-100 hover:bg-blue-200 text-blue-600 border border-blue-200 rounded-lg text-sm font-medium transition-colors"
+                className="trade-order bg-blue-100 hover:bg-blue-200 text-blue-700"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -410,10 +410,10 @@ export default function TradesPage() {
               </button>
               <button
                 onClick={() => openAddModal('sell')}
-                className="flex items-center gap-2 px-4 py-2 bg-red-100 hover:bg-red-200 text-red-600 border border-red-200 rounded-lg text-sm font-medium transition-colors"
+                className="trade-order bg-red-100 hover:bg-red-200 text-red-600"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 12h16" />
                 </svg>
                 卖出
               </button>
