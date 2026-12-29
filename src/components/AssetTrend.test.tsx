@@ -39,3 +39,21 @@ describe('总资产走势', () => {
     expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toContain('200.00');
   });
 });
+
+describe('收益与总资产切换', () => {
+  it('没有快照也可显示净收益，切换区间后按首日归零', () => {
+    const today = getBusinessDate();
+    const returns = [60,5].map((day,i)=>({
+      date:shiftDate(today,-day),remaining:i ? -30 : 200,scope:'stock',excluded:['手工理财'],
+    }));
+    render(<AssetTrend records={[]} current={1200} returns={returns}/>);
+    expect(screen.getByRole('slider',{name:'查看各日累计净收益'})).toHaveAttribute('aria-valuetext',expect.stringContaining('200.00'));
+    expect(screen.getByText(/已跳过 1 项/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'1周'}));
+    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext',expect.stringContaining('30.00'));
+    fireEvent.click(screen.getByRole('button',{name:'总资产'}));
+    expect(screen.queryByRole('slider')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'累计净收益'}));
+    expect(screen.getByRole('button',{name:'1周'})).toHaveAttribute('aria-pressed','true');
+  });
+});

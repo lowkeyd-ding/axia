@@ -11,7 +11,8 @@ import { useAuth } from '@/components/AuthProvider';
 import RefreshSummary from '@/components/RefreshSummary';
 import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { useAppStore } from '@/lib/store';
-import { HistoryStatus } from '@/components/MarketHistory';
+import { returnObservations } from '@/lib/returnTrend';
+import { HistoryStatus, useHistoryStatus } from '@/components/MarketHistory';
 import { useBenchmarkComparison } from '@/lib/hooks/useBenchmarkComparison';
 import { convertToAccountCNY, getPositionCurrency, rateOf, validRate } from '@/lib/fx';
 import { historicRate } from '@/lib/returnEngine';
@@ -48,7 +49,13 @@ export default function HomePage() {
   });
   const [allocationError, setAllocationError] = useState<string | null>(null);
   const {masked,setMasked}=usePrivacy();
-  const {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers}=useResearchPortfolio(masked);
+  const {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers,rates,valuation}=useResearchPortfolio(masked);
+  const {today,loading:historyLoading}=useHistoryStatus();
+  const returnsLoading=historyLoading || (fxLoading && rates.asOf !== today &&
+    (accounts.some(a=>a.currency !== 'CNY') || positions.some(p=>getPositionCurrency(p.symbol,p.assetType,p.currency,'CNY') !== 'CNY')));
+  const returns=useMemo(() => masked || returnsLoading ? [] :
+    returnObservations(positions,accounts,rates,valuation,today),
+    [masked,returnsLoading,positions,accounts,rates,valuation,today]);
   const benchmark = useBenchmarkComparison(snapshots, transfers);
 
   const [refreshing, setRefreshing] = useState(false);
@@ -213,7 +220,7 @@ export default function HomePage() {
                 <Icon name="right" size={14}/>
               </a>}
             </div>
-            {!masked && accounts.length > 0 && <AssetTrend records={snapshots} current={totalStats.totalAssetsCNY}/>}
+            {!masked && accounts.length > 0 && <AssetTrend records={snapshots} current={totalStats.totalAssetsCNY} returns={returns} loading={returnsLoading}/>}
             <dl className={[totalStats.totalCashCNY,totalStats.totalInvestCNY,totalStats.knownInvest,totalStats.assetPnL]
               .some(value => money(value).length > 11) ? 'wide-values' : undefined}>
               <div><dt>可用现金</dt><dd>{money(totalStats.totalCashCNY)}</dd></div>

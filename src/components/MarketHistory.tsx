@@ -23,7 +23,8 @@ export function MarketProvider({children}:{children:ReactNode}) {
     const keys=new Set<string>();
     function currency(code:string) { if (/^(USD|HKD|EUR|JPY|GBP)$/.test(code)) keys.add(historyKey('fx',code)); }
     accounts.forEach(a=>currency(a.currency));
-    for (const p of [...positions,...trades.filter(t=>ledgerDate(t.executedAt)>=today.slice(0,4)+'-01-01')]) {
+    const start=shiftDate(today,-365);
+    for (const p of [...positions,...trades.filter(t=>ledgerDate(t.executedAt)>=start)]) {
       if (p.assetType!=='stock' && p.assetType!=='fund') continue;
       if (!/^[a-zA-Z0-9.-]{1,16}$/.test(p.symbol)) continue;
       keys.add(historyKey(p.assetType,p.symbol));
@@ -39,7 +40,8 @@ export function MarketProvider({children}:{children:ReactNode}) {
   },[]);
   useEffect(()=>{
     const controller=new AbortController();
-    const days=periodEnds(today),end=days[0],start=shiftDate(days[2],-14);
+    // Trailing year plus the same 14-day holiday lookback used by historicalPrice.
+    const end=periodEnds(today)[0],start=shiftDate(today,-379);
     const result:MarketHistory={};
     const keys=request?request.split(','):[];
     const pending:string[]=[];
@@ -52,7 +54,7 @@ export function MarketProvider({children}:{children:ReactNode}) {
       for (const key of keys) {
         try {
           const entry=JSON.parse(localStorage.getItem(prefix+key) || 'null');
-          if (entry?.series && historyKey(entry.series.kind,entry.series.symbol)===key && entry.end===end) {
+          if (entry?.series && historyKey(entry.series.kind,entry.series.symbol)===key && entry.end===end && entry.start===start) {
             const points=normalizePoints(entry.series.points,start,end);
             if (points.length) {
               result[key]={...entry.series,points};
@@ -74,7 +76,9 @@ export function MarketProvider({children}:{children:ReactNode}) {
           const kind=batch[0].split(':')[0];
           const symbols=batch.map(key=>key.split(':')[1]).join(',');
           try {
-            const response=await fetch('/api/history?'+new URLSearchParams({symbols,kind,start,end}),{signal:controller.signal});
+            const response=await fetch('/api/history?'+new URLSearchParams({symbols,kind,start,end}),{
+              signal:AbortSignal.any?.([controller.signal,AbortSignal.timeout(24000)]) ?? controller.signal,
+            });
             if (!response.ok) throw Error();
             const rows:Series[]=(await response.json()).results;
             if (controller.signal.aborted) return;
@@ -85,7 +89,7 @@ export function MarketProvider({children}:{children:ReactNode}) {
               if (!points.length) continue;
               const series={...row,points};
               result[key]=series;
-              try {localStorage.setItem(prefix+key,JSON.stringify({series,end,saved:Date.now()}));} catch { /* Keep working in memory. */ }
+              try {localStorage.setItem(prefix+key,JSON.stringify({series,start,end,saved:Date.now()}));} catch { /* Keep working in memory. */ }
             }
           } catch { /* Keep other symbols usable on partial source failures. */ }
           for (const key of batch) if (!result[key]) missing.push(key.split(':')[1]);
@@ -99,6 +103,11 @@ export function MarketProvider({children}:{children:ReactNode}) {
     return ()=>controller.abort();
   },[today,request,revision]);
   return <HistoryContext.Provider value={{...data,today,retry:()=>setRevision(n=>n+1)}}>{children}</HistoryContext.Provider>;
+}
+
+export function useHistoryStatus() {
+  const {loading,today}=useContext(HistoryContext);
+  return {loading,today};
 }
 
 export function useValuation() {

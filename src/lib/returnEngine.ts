@@ -11,18 +11,18 @@ export function instrumentKey(p: Pick<Holding,'accountId'|'assetType'|'symbol'>)
   return [p.accountId,p.assetType,p.symbol.toUpperCase()].join('|');
 }
 
-export function quantityAtDate(position: Holding, trades: Execution[], date: string): number {
+export function quantityAtDate(position: Holding, trades: Execution[], date: string, dayOf = ledgerDate): number {
   // Reverse future executions from actual shares. The residual is a manual opening lot.
   let prior = 0, opening = position.quantity;
   for (const t of trades) {
     if (instrumentKey(t) !== instrumentKey(position)) continue;
     const signed = t.type==='buy' ? t.quantity : -t.quantity;
     opening -= signed;
-    if (ledgerDate(t.executedAt) <= date) prior += signed;
+    if (dayOf(t.executedAt) <= date) prior += signed;
   }
   if (Math.abs(opening) < 1e-7) opening = 0;
   if (opening < 0 || (opening && !position.buyDate)) return NaN;
-  return Math.round((prior + (position.buyDate && ledgerDate(position.buyDate)<=date ? opening : 0))*1e6)/1e6;
+  return Math.round((prior + (position.buyDate && dayOf(position.buyDate)<=date ? opening : 0))*1e6)/1e6;
 }
 
 export function holdingsIncludingClosed(positions: Position[], trades: Trade[]) {
