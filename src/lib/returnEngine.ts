@@ -73,7 +73,7 @@ export function historicalPrice(p: Pick<Position,'symbol'|'assetType'>, day: str
   const min = shiftDate(day,weekday===0 ? -2 : weekday===6 ? -1 : 0);
   return prices.filter(q=> (!currency || q.currency===currency) && q.symbol.toUpperCase()===p.symbol.toUpperCase() && (!q.assetType || q.assetType===p.assetType)
     && q.date<=day && q.date>=(q.source?.startsWith('history:')?historyMin:min) && q.price>0 && Number.isFinite(q.price) && q.source!=='rebuild' && q.dataTier!=='realtime'
-    && !['stale','estimate','cached'].includes(q.dataTier ?? ''))
+    && !['stale','estimate','cached','delayed'].includes(q.dataTier ?? ''))
     .sort((a,b)=>b.date.localeCompare(a.date) || Number(b.source==='manual')-Number(a.source==='manual'))[0];
 }
 

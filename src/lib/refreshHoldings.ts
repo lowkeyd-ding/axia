@@ -1,4 +1,5 @@
 import { useAppStore } from './store';
+import { hkQuoteTime } from './hkQuoteTime';
 import { lastSessionOnClosure } from './marketClosures';
 import { formatBusinessDateTime, getBusinessDate, ledgerDate } from './businessDate';
 import { getPositionCurrency, forValuation, rateOf, validRate } from './fx';
@@ -74,10 +75,11 @@ function reconcile(position: Position, data: PriceData, today: string): Decision
     });
   }
   const closed = last && day === last;
+  const timing = hkQuoteTime({symbol,assetType,quote},Date.now());
   return {
     status: closed ? 'closed' : same ? 'unchanged' : 'updated',
     reason: (closed ? (same ? '沿用最近行情 · ' : '已补齐最近行情 · ') : '') +
-      quote.source + ' · ' + formatBusinessDateTime(timestamp),
+      quote.source + ' · ' + formatBusinessDateTime(timestamp) + (timing ? ' · 刷新时'+timing.label : ''),
     accepted: true,
   };
 }

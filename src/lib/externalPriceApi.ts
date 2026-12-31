@@ -1,3 +1,4 @@
+import { isDay } from './marketHistory';
 import { isListedFund, mainlandStock } from './stockCode';
 /**
  * Client-side stock price fetchers.
@@ -18,7 +19,7 @@ export interface PriceData {
   timestamp: string;
   source: 'realtime' | 'fund' | 'manual';
   exchange?: string;
-  dataTier?: 'realtime' | 'estimate' | 'confirmed' | 'cached' | 'stale';
+  dataTier?: 'realtime' | 'delayed' | 'estimate' | 'confirmed' | 'cached' | 'stale';
   sourceLabel?: string;
 }
 
@@ -103,7 +104,9 @@ function parseHKResponse(symbol: string, text: string): PriceData | null {
     const change = parseFloat(parts[7]) || 0;
     const changePercent = parseFloat(parts[8]) || 0;
     const volume = parseFloat(parts[12]) || 0;
-    const timestamp = parts[17] && parts[18] ? `${parts[17].replaceAll('/', '-')} ${parts[18]}` : new Date().toISOString();
+    const date = parts[17]?.replaceAll('/', '-');
+    if (!isDay(date) || !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(parts[18])) return null;
+    const timestamp = date + ' ' + parts[18];
 
     if (price === 0) return null;
 
@@ -173,8 +176,30 @@ async function fetchUSFromSina(symbol: string): Promise<PriceData | null> {
   }
 }
 
+// Batch the HK tickers; a missing row must not fall through to a second
+// Eastmoney call when the server is already comparing all three feeds.
+export async function fetchSinaHK(symbols: string[]) {
+  const quotes = new Map<string, PriceData>();
+  const wanted = new Set(symbols);
+  try {
+    const response = await fetch('https://hq.sinajs.cn/list=' + symbols.map(s => 'hk' + s).join(','), {
+      headers: { Referer: 'https://finance.sina.com.cn', 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(2200), cache: 'no-store',
+    });
+    if (!response.ok) return quotes;
+    const text = new TextDecoder('gbk').decode(await response.arrayBuffer());
+    for (const [line, code] of text.matchAll(/var hq_str_hk(\d{5})="[^"]*"/g)) {
+      if (!wanted.has(code)) continue;
+      const quote = parseHKResponse(code, line);
+      if (quote) quotes.set(code, { ...quote, sourceLabel: '新浪财经 · 港股' });
+    }
+  } catch { /* The other providers can still supply a quote. */ }
+  return quotes;
+}
+
 async function fetchFromSina(symbol: string): Promise<PriceData | null> {
   const { sinaSymbol, exchange } = toSinaSymbol(symbol);
+  if (exchange === 'HK') return (await fetchSinaHK([symbol])).get(symbol) ?? fetchFromEastMoney(symbol, exchange);
 
   try {
     const url = `https://hq.sinajs.cn/list=${sinaSymbol}`;
@@ -192,9 +217,6 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
       if (exchange === 'SZ' || exchange === 'SH') {
         const result = parseAShareResponse(symbol, text);
         if (result) return {...result,sourceLabel:result.sourceLabel || '新浪财经'};
-      } else if (exchange === 'HK') {
-        const result = parseHKResponse(symbol, text);
-        if (result) return {...result,sourceLabel:'新浪财经 · 港股'};
       }
     }
   } catch {}
@@ -204,18 +226,17 @@ async function fetchFromSina(symbol: string): Promise<PriceData | null> {
   }
 
   if (exchange === 'SZ' || exchange === 'SH') return fetchFromEastMoney(symbol, exchange);
-  if (exchange === 'HK') return fetchFromEastMoney(symbol, exchange);
   return null;
 }
 
-async function fetchFromEastMoney(symbol: string, exchange: string): Promise<PriceData | null> {
+export async function fetchFromEastMoney(symbol: string, exchange: string): Promise<PriceData | null> {
   const secid = exchange === 'HK' ? `116.${symbol}` : exchange === 'SZ' ? `0.${symbol}` : `1.${symbol}`;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${secid}&fields=f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86,f107,f169,f170,f171`;
 
   try {
     const response = await fetch(url, {
       headers: { Referer: 'https://quote.eastmoney.com', 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(3500), cache: 'no-store'
+      signal: AbortSignal.timeout(exchange === 'HK' ? 2500 : 3500), cache: 'no-store'
     });
 
     if (!response.ok) return null;
@@ -228,6 +249,9 @@ async function fetchFromEastMoney(symbol: string, exchange: string): Promise<Pri
     const observed = Number(info.f86) * 1000;
     const dated = observed > Date.UTC(1990,0,1) && observed <= Date.now() + 60000;
 
+    // HK comparison requires the actual exchange, scale and provider time.
+    if (exchange === 'HK' && (!dated || info.f57 !== symbol || info.f59 == null ||
+        (info.f107 != null && Number(info.f107) !== 116))) return null;
     const price = info.f43 / scale;
     if (!Number.isFinite(price) || price <= 0) return null;
     const prevClose = info.f60 ? info.f60 / scale : 0;

@@ -1,4 +1,4 @@
-import { fetchFundFromEastMoney, type PriceData } from '../externalPriceApi';
+import { fetchFromEastMoney, fetchSinaHK, fetchFundFromEastMoney, type PriceData } from '../externalPriceApi';
 import { quoteMeta } from '../priceApi';
 import { isDay } from '../marketHistory';
 
@@ -49,6 +49,44 @@ export async function fetchTencentQuotes(symbols: string[]) {
     }
   }
   return new Map<string, PriceData>();
+}
+
+// Compare quote timestamps, not response order. A cached previous close
+// is usable only if none of the feeds supplied a current trading quote.
+export function newestHKQuote(symbol: string, rows: (PriceData | null | undefined)[], now = Date.now()) {
+  let best: PriceData | undefined;
+  let bestTime = -Infinity;
+  for (const row of rows) {
+    if (!row || row.symbol !== symbol || row.source !== 'realtime' ||
+        !Number.isFinite(row.price) || row.price <= 0 || !(Number(row.prevClose) > 0) ||
+        !Number.isFinite(row.prevClose) || row.sourceLabel?.includes('获取时间') ||
+        (row.dataTier && !['cached','realtime','delayed'].includes(row.dataTier))) continue;
+    if (!row.timestamp) continue;
+    const time = row.timestamp.includes(' ') ? row.timestamp.replace(' ', 'T') + '+08:00' : row.timestamp;
+    const observed = Date.parse(time);
+    if (!Number.isFinite(observed) || observed > now || !isDay(time.slice(0,10))) continue;
+    const cached = row.dataTier === 'cached';
+    const oldCached = best?.dataTier === 'cached';
+    if (best && (cached === oldCached ? observed <= bestTime : cached)) continue;
+    best = { ...row, timestamp: time };
+    bestTime = observed;
+  }
+  return best;
+}
+
+export async function fetchStockQuotes(symbols: string[]) {
+  const primary = fetchTencentQuotes(symbols);
+  const hk = symbols.filter(code => /^\d{5}$/.test(code));
+  if (!hk.length) return primary;
+  const [tencent, sina, east] = await Promise.all([
+    primary, fetchSinaHK(hk), Promise.all(hk.map(code => fetchFromEastMoney(code,'HK'))),
+  ]);
+  hk.forEach((code,i) => {
+    const selected = newestHKQuote(code,[tencent.get(code),sina.get(code),east[i]]);
+    if (selected) tencent.set(code, selected);
+    else tencent.delete(code);
+  });
+  return tencent;
 }
 
 // Both API routes use the same exchange quote and timestamp, including for

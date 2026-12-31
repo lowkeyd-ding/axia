@@ -1,3 +1,4 @@
+import { hkQuoteTime } from './hkQuoteTime';
 import symbols from '@/data/symbols.json';
 import type { Brief } from './portfolioBrief';
 import { getBusinessDate, ledgerDate, shiftDate } from './businessDate';
@@ -82,7 +83,8 @@ export function stockFacts(stock:StockFocus,brief:Brief,today:string,quote?:Pric
     const source=quote.sourceLabel || '行情接口';
     const observed=Date.parse(time.includes(' ') ? time.replaceAll('/','-').replace(' ','T')+'+08:00' : time);
     const older=Number.isFinite(observed) && Date.now()-observed>=15*60000;
-    lines.push((cached?'上次报价 ':older?'较早报价 ':'报价 ')+quote.price+' '+currency+' · '+time+' · '+source);
+    const timing=hkQuoteTime({symbol,assetType:'stock',quote:{source,timestamp:time,tier:quote.dataTier || 'realtime'}},Date.now());
+    lines.push((cached?'上次报价 ':older?'较早报价 ':'报价 ')+quote.price+' '+currency+' · '+time+' · '+source+(timing?' · '+timing.label:''));
     if (positive(quote.prevClose) && !cached) lines.push('昨收 '+quote.prevClose+'，较昨收 '+change(quote.price,quote.prevClose));
     if (positive(quote.low) && positive(quote.high) && quote.low<=quote.price && quote.high>=quote.price)
       lines.push('报价日区间 '+quote.low+'–'+quote.high+' '+currency);

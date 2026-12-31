@@ -3,6 +3,7 @@
  * Only accept usable quotes for the requested instrument.
  */
 
+import { observationMs } from './hkQuoteTime';
 import { stockCode, isListedFund } from './stockCode';
 import { getBusinessDate, ledgerDate } from './businessDate';
 
@@ -20,7 +21,7 @@ export interface PriceData {
   volume?: number;
   timestamp: string;
   source: 'realtime' | 'fund' | 'manual';
-  dataTier?: 'realtime' | 'estimate' | 'confirmed' | 'cached' | 'stale';
+  dataTier?: 'realtime' | 'delayed' | 'estimate' | 'confirmed' | 'cached' | 'stale';
   sourceLabel?: string;
   observedAt?: string;
   fetchedAt?: string;
@@ -151,10 +152,13 @@ export function quoteDay(q:PriceData) {
 export function quoteMeta(q:PriceData) {
   const source=q.sourceLabel || (q.source==='fund'?'基金净值':'股票行情');
   const tier=q.dataTier || 'realtime';
-  const previous=tier==='realtime' && quoteDay(q)<getBusinessDate();
+  const spot=tier==='realtime' || tier==='delayed';
+  const previous=spot && quoteDay(q)<getBusinessDate();
+  const delayed=spot && /^\d{5}$/.test(q.symbol) &&
+    Date.now()-observationMs(q.observedAt || q.timestamp || '')>=60000;
   return {
     source:previous ? source+' · 上次行情' : source,
     timestamp:q.observedAt || q.timestamp || new Date().toISOString(),
-    tier:previous ? 'cached' as const : tier,
+    tier:previous ? 'cached' as const : delayed ? 'delayed' as const : tier,
   };
 }

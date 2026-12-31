@@ -7,6 +7,8 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAppStore } from '@/lib/store';
 import { getPositionCurrency, rateOf, validRate } from '@/lib/fx';
+import { useQuoteClock } from '@/components/HKQuoteStatus';
+import { hkQuoteTime } from '@/lib/hkQuoteTime';
 import RefreshSummary from '@/components/RefreshSummary';
 import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { useFxRates } from '@/lib/hooks/useFxRates';
@@ -24,6 +26,8 @@ export default function PositionDetailClient() {
   const { valuation, loading } = useFxRates();
   const [status, setStatus] = useState<RefreshReport | string | null>(null);
   const position = positions.find((p) => p.id === positionId);
+  const clock = useQuoteClock(positions);
+  const timing = position && hkQuoteTime(position,clock);
   const account = position ? accounts.find((a) => a.id === position.accountId) : undefined;
   const positionTrades = position
     ? trades.filter((t) => t.accountId === position.accountId && t.symbol === position.symbol)
@@ -159,6 +163,7 @@ export default function PositionDetailClient() {
                 </span>
                 <span className="text-xs text-zinc-500">
                   {position.quote ? position.quote.source+" · "+(Number.isFinite(Date.parse(position.quote.timestamp)) ? formatBusinessDateTime(position.quote.timestamp) : position.quote.timestamp) : getPriceSourceLabel(position.assetType)}
+                  {timing && <span className={timing.delayed ? 'text-amber-700' : ''}> · {timing.label}</span>}
                 </span>
               </div>
             </div>

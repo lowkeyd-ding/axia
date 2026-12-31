@@ -13,7 +13,7 @@ describe('externalPriceApi - HK East Money divisor', () => {
         json: () =>
           Promise.resolve({
             data: {
-              f43: 79200,
+              f43: 79200, f57:'03690', f59:3, f86:1700000000,
               f44: 81000,
               f45: 78000,
               f46: 80500,
@@ -40,7 +40,7 @@ describe('externalPriceApi - HK East Money divisor', () => {
         json: () =>
           Promise.resolve({
             data: {
-              f43: 368000,
+              f43: 368000, f57:'00700', f59:3, f86:1700000000,
               f44: 372000,
               f45: 364000,
               f46: 370000,

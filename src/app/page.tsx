@@ -9,6 +9,7 @@ import Icon from '@/components/Icon';
 import PortfolioAssistant from '@/components/PortfolioAssistant';
 import { useResearchPortfolio } from '@/lib/hooks/useResearchPortfolio';
 import { useAuth } from '@/components/AuthProvider';
+import { HKQuoteStatus } from '@/components/HKQuoteStatus';
 import RefreshSummary from '@/components/RefreshSummary';
 import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { useAppStore } from '@/lib/store';
@@ -213,6 +214,7 @@ export default function HomePage() {
                 <button aria-label={masked ? '显示全站金额' : '隐藏全站金额'} title={masked ? '显示全站金额' : '隐藏全站金额'} className="p-1" onClick={() => setMasked(!masked)}><Icon name={masked ? 'hidden' : 'eye'} /></button>
               </div>
               <strong className={whole.length > 10 ? 'long-amount' : ''}>{whole}{cents && <span>.{cents}</span>}</strong>
+              {!masked && <HKQuoteStatus positions={positions}/>}
               {!masked && accounts.length > 0 && <a href="#performance" className="monthly">
                 本月净收益
                 <b className={getPnLColor(month.change)}>{formatCurrency(month.change,'CNY',{showSign:true})}</b>

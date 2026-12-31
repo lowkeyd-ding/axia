@@ -9,6 +9,8 @@ import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
 import { useValuation,HistoryStatus } from '@/components/MarketHistory';
+import { useQuoteClock } from '@/components/HKQuoteStatus';
+import { hkQuoteTime } from '@/lib/hkQuoteTime';
 import RefreshSummary from '@/components/RefreshSummary';
 import { refreshHoldings, type RefreshReport } from '@/lib/refreshHoldings';
 import { searchSymbols, type SymbolInfo } from '@/lib/symbolLookup';
@@ -48,6 +50,7 @@ const initialFormData: FormData = {
 function PositionsPageContent() {
   const router = useRouter();
   const { positions, accounts, addPosition, updatePosition, deletePosition } = useAppStore();
+  const clock = useQuoteClock(positions);
   const searchParams = useSearchParams();
   const filterAccountId = searchParams.get('account');
   const pnlStats = usePnLStats(filterAccountId || undefined);
@@ -293,11 +296,12 @@ function PositionsPageContent() {
 
   const getSourceLabel = (assetType: AssetType) => {
     if (assetType === 'fund') return '基金净值';
-    if (assetType === 'stock') return '实时行情';
+    if (assetType === 'stock') return '股票行情';
     return '手动';
   };
 
   const DATA_TIER_META: Record<string, { label: string; color: string }> = {
+    delayed: { label: '延时', color: 'text-amber-700 bg-amber-50 border-amber-200' },
     realtime: { label: '实时', color: 'text-blue-600 bg-blue-50 border-blue-200' },
     manual: { label: '手工价', color: 'text-zinc-500 bg-zinc-50 border-zinc-200' },
     unknown: { label: '来源未记录', color: 'text-zinc-500 bg-zinc-50 border-zinc-200' },
@@ -423,7 +427,9 @@ function PositionsPageContent() {
               const assetConfig = ASSET_TYPE_CONFIG[position.assetType];
               const pnlColor = getPnLColor(pnlAmount);
               const quote = position.quote;
-              const tier = quote ? DATA_TIER_META[quote.tier] : !isBankProduct(position.assetType) && DATA_TIER_META.unknown;
+              const timing = hkQuoteTime(position,clock);
+              const tier = timing ? {label:timing.label, color:timing.delayed ? DATA_TIER_META.delayed.color : DATA_TIER_META.cached.color}
+                : quote ? DATA_TIER_META[quote.tier] : !isBankProduct(position.assetType) && DATA_TIER_META.unknown;
               const busy = isRefreshing || refreshingSymbols.has(position.symbol);
               const rate = rateOf(valuation, currency);
               const value = position.currentPrice * position.quantity;

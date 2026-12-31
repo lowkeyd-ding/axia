@@ -30,7 +30,7 @@ export interface PriceSnapshot {
   price: number;
   currency: string;
   source: string;
-  dataTier?: 'realtime' | 'estimate' | 'confirmed' | 'cached' | 'stale';
+  dataTier?: 'realtime' | 'delayed' | 'estimate' | 'confirmed' | 'cached' | 'stale';
   createdAt: string;
 }
 

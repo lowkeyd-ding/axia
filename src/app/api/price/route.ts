@@ -1,5 +1,5 @@
 import { quoteMeta } from '@/lib/priceApi';
-import { fetchTencentQuotes, listedFundQuote } from '@/lib/server/spotQuotes';
+import { fetchStockQuotes, listedFundQuote } from '@/lib/server/spotQuotes';
 import { stockCode } from '@/lib/stockCode';
 import { fetchSymbol, getExchange } from '@/lib/externalPriceApi';
 import { NextRequest, NextResponse } from 'next/server';
@@ -187,7 +187,7 @@ export async function GET(request: NextRequest) {
   }
 
   const stocks = symbolList.filter(code => ['SH','SZ','HK','FUND'].includes(getExchange(code)));
-  const primary = fetchTencentQuotes(stocks);
+  const primary = fetchStockQuotes(stocks);
   const results = await Promise.all(
     symbolList.map(async (symbol) => {
       const exchange = getExchange(symbol);
@@ -197,7 +197,7 @@ export async function GET(request: NextRequest) {
       if (exchange === 'FUND') {
         return await listedFundQuote(symbol, first) ?? { symbol, error: '场内行情暂不可用' };
       }
-      const quote = first ?? await fetchSymbol(symbol);
+      const quote = first ?? (exchange === 'HK' ? null : await fetchSymbol(symbol));
       if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) return { symbol, error: '行情暂不可用' };
       const meta = quoteMeta(quote);
       return { ...quote, name: quote.name ?? symbol, dataTier: meta.tier, sourceLabel: meta.source };
