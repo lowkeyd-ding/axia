@@ -1,7 +1,7 @@
 import { historyRate, type MarketHistory } from './marketHistory';
 import { getPositionCurrency, rateOf, type FxRates } from './fx';
 import { getBusinessDate, ledgerDate } from './businessDate';
-import { cashDelta, historicalPrice, historicRate, holdingsIncludingClosed, instrumentKey, quantityAtDate, signedAdjustment, type Quote } from './returnEngine';
+import { cashDelta, historicalPrice, historicRate, holdingGroups, instrumentKey, quantityAtDate, signedAdjustment, type Quote } from './returnEngine';
 import { transferAmount } from './performance';
 import type { Position, Account, Trade, Snapshot, Transfer, CashAdjustment } from '@/types';
 
@@ -9,6 +9,16 @@ export interface PeriodPnL {
   change: number;
   changePercent: number;
   excluded?: string[];
+}
+// Optional, local-only reconciliation. The chart and assistant need only the totals.
+export interface PeriodLine {
+  label:string;
+  basis:string;
+  opening:number;
+  ending:number;
+  adjustment:number;
+  gain:number;
+  issue?:string;
 }
 export interface PnLStats {
   daily: PeriodPnL;
@@ -40,18 +50,18 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
     return Number.isFinite(locked)?locked:historyRate(history,code,day) ?? NaN;
   };
   const byAccount=new Map(accounts.map(a=>[a.id,a]));
-  const executions=trades.filter(t=>byAccount.has(t.accountId) && (!single || instrumentKey(t)===instrumentKey(positions[0])));
-  const holdings=holdingsIncludingClosed(positions,executions);
+  const executions=trades.filter(t=>byAccount.has(t.accountId) && (!single || (instrumentKey(t)===instrumentKey(positions[0]) && (!t.positionId || t.positionId===positions[0].id))));
+  const holdings=holdingGroups(positions,executions);
+  const seen=new Set<string>(), repeated=new Set<string>();
+  for (const p of positions) {
+    const key=instrumentKey(p);
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
   const ccy=(p:Position)=>getPositionCurrency(p.symbol,p.assetType,p.currency,byAccount.get(p.accountId)?.currency || 'CNY');
   const currentValue=(p:Position)=>p.quantity===0 ? 0 :
     p.quantity>0 && p.currentPrice>0 ? p.quantity*p.currentPrice*rateOf(rates,ccy(p)) : NaN;
   const cashValue=(amount:number,code:string)=>amount===0 ? 0 : amount*rateOf(rates,code);
-  const rowsByKey=new Map<string,Trade[]>();
-  for (const t of executions) {
-    const key=instrumentKey(t);
-    if (!rowsByKey.has(key)) rowsByKey.set(key,[]);
-    rowsByKey.get(key)!.push(t);
-  }
   // ledgerInputs creates an in-kind trade and transfer with the same ID for an opening lot.
   const contributions=new Map(transfers.filter(t=>t.inKind).map(t=>[t.id,t]));
 
@@ -64,11 +74,17 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
     quotesBySymbol.get(key)!.push(q);
   }
 
-  return function period(day:string, skippedKeys?:string[]):PeriodPnL {
+  return function period(day:string, skippedKeys?:string[], audit?:PeriodLine[]):PeriodPnL {
     const baseline=snapshots.find(s=>s.date===day && s.dataQuality?.complete!==false);
     const values=baseline?.accountValues?.filter(a=>byAccount.has(a.accountId)) ?? [];
-    const exact=!single && baseline && byAccount.size>0 && values.length===byAccount.size
+    const complete=!single && baseline && byAccount.size>0 && values.length===byAccount.size
       && new Set(values.map(a=>a.accountId)).size===byAccount.size && values.every(a=>Number.isFinite(a.value));
+    // Older reconstructed snapshots could contain only the last of several
+    // rows of the same instrument. Recover missing rows without rewriting history.
+    const savedIds=new Set(baseline?.positionValues?.map(v=>v.positionId));
+    const missingDuplicate=complete && !baseline.asOf && repeated.size>0 && savedIds.size>0 && holdings.some(({position:p,rows})=>
+      repeated.has(instrumentKey(p)) && !savedIds.has(p.id) && quantityAtDate(p,rows,day,dayOf)>0);
+    const exact=complete && !missingDuplicate;
     const after=(timestamp:string)=>exact && baseline.asOf
       ? Date.parse(timestamp)>Date.parse(baseline.asOf) : dayOf(timestamp)>day;
     const flows=transfers.filter(t=>after(t.createdAt));
@@ -87,12 +103,15 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
       const base=values.reduce((n,a)=>n+a.value,0);
       const current=positions.reduce((n,p)=>n+currentValue(p),0)
         + accounts.reduce((n,a)=>n+cashValue(a.balance,a.currency),0);
-      let external=positions.reduce((n,p)=>n+principal(p,rowsByKey.get(instrumentKey(p)) ?? []),0);
+      let external=holdings.reduce((n,g)=>g.ambiguous ? NaN : n+principal(g.position,g.rows),0);
       for (const t of flows) {
         const sign=Number(byAccount.has(t.toAccountId))-Number(byAccount.has(t.fromAccountId));
         if (sign) external+=sign*transferAmount(t,snapshots);
       }
-      if (Number.isFinite(current-base-external)) return result(current-base-external,base+Math.max(0,external));
+      if (Number.isFinite(current-base-external)) {
+        audit?.push({label:'账户合计',basis:'期初账户快照',opening:base,ending:current,adjustment:-external,gain:current-base-external});
+        return result(current-base-external,base+Math.max(0,external));
+      }
     }
 
     let base=0, change=0, invested=0, external=0, included=0;
@@ -100,19 +119,37 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
     const linkedCash=new Map<string,number>();
     const linkedAdjustments=new Set<CashAdjustment>();
     const linkedTransfers=new Set<string>();
-    for (const p of holdings) {
-      const rows=rowsByKey.get(instrumentKey(p)) ?? [];
+    for (const {position:p,rows,ambiguous} of holdings) {
       const orders=rows.filter(t=>after(t.executedAt));
       const qty=quantityAtDate(p,rows,day,dayOf);
       const code=ccy(p);
-      let opening=0;
-      const saved=exact && baseline.positionValues?.find(v=>v.positionId===p.id);
-      if (saved && Number.isFinite(saved.value) && saved.value>0) {
+      let opening=0, basis='', issue='';
+      if (audit && qty===0) {
+        const entry=orders.find(t=>t.inKind);
+        const recorded=entry?.executedAt ?? (!rows.length && p.buyDate && after(p.buyDate) ? p.buyDate : undefined);
+        basis=recorded ? '按 '+dayOf(recorded)+' 录入本金计算' : '期初无持仓';
+      }
+      const saved=complete && baseline.positionValues?.find(v=>v.positionId===p.id);
+      if (ambiguous) {
+        opening=NaN;
+        issue='同代码交易未关联具体持仓';
+      }
+      else if (saved && Number.isFinite(saved.value) && saved.value>0) {
         opening=saved.value;
+        basis='期初持仓快照';
       } else if (qty>0) {
-        const quote=historicalPrice(p,day,quotesBySymbol.get(p.symbol.toUpperCase()) ?? []);
-        opening=quote?.currency===code ? qty*quote.price*rateAt(code,day) : NaN;
-      } else if (!Number.isFinite(qty) || qty<0) opening=NaN;
+        const quote=historicalPrice(p,day,quotesBySymbol.get(p.symbol.toUpperCase()) ?? [],code);
+        const fx=rateAt(code,day);
+        opening=quote ? qty*quote.price*fx : NaN;
+        if (audit) {
+          if (!quote) issue='缺少期初 '+code+' 报价';
+          else if (!Number.isFinite(fx)) issue='缺少期初 '+code+' 汇率';
+          else basis=quote.date+' · '+qty+' × '+quote.price+' '+code+(code==='CNY'?'':' × '+fx);
+        }
+      } else if (!Number.isFinite(qty) || qty<0) {
+        opening=NaN;
+        issue='缺少买入日期或期初数量无法还原';
+      }
       const ending=currentValue(p);
       let funding=principal(p,rows), proceeds=0, purchases=0;
       const related=adjustments.filter(a=>a.accountId===p.accountId && a.symbol===p.symbol && !linkedAdjustments.has(a));
@@ -143,8 +180,16 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
         linkedCash.set(p.accountId,(linkedCash.get(p.accountId) ?? 0)+delta);
         proceeds=cashValue(delta,byAccount.get(p.accountId)?.currency || 'CNY');
       }
-      if (!Number.isFinite(ending-opening+proceeds-funding)) {
-        skippedKeys?.push('position:'+instrumentKey(p));
+      const gain=ending-opening+proceeds-funding;
+      if (audit && (p.quantity || orders.length || opening || proceeds || !Number.isFinite(gain))) {
+        if (!issue && !Number.isFinite(ending)) issue=p.currentPrice>0 ? '缺少今日 '+code+' 汇率' : '缺少现价';
+        if (!issue && !Number.isFinite(funding)) issue='缺少录入本金或入账汇率';
+        if (!issue && !Number.isFinite(gain)) issue='缺少交易结算汇率';
+        const label=[byAccount.get(p.accountId)?.name,p.name,p.symbol].filter(Boolean).join(' · ');
+        audit.push({label,basis,opening,ending,adjustment:proceeds-funding,gain,issue});
+      }
+      if (!Number.isFinite(gain)) {
+        skippedKeys?.push('position:'+instrumentKey(p)+'|'+p.id);
         excluded.push(p.name || p.symbol || '未命名持仓');
         continue;
       }
@@ -154,7 +199,7 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
           orders.some(t => !t.inKind && Math.abs(cashDelta(t)) > 0) ||
           related.some(a => Math.abs(signedAdjustment(a)) > 0)) included++;
       base+=opening;
-      change+=ending-opening+proceeds-funding;
+      change+=gain;
       if (single) invested+=funding+purchases;
       else external+=funding;
     }
@@ -179,7 +224,14 @@ export function createPeriodEvaluator(positions: Position[],accounts: Account[],
           if (adj.accountId===a.id && !linkedAdjustments.has(adj)) openingCash-=signedAdjustment(adj);
         }
         const opening=Math.abs(openingCash)<=0.00001 ? 0 : openingCash*rateAt(a.currency,day);
-        const gain=cashValue(endCash,a.currency)-opening-net;
+        const ending=cashValue(endCash,a.currency);
+        const gain=ending-opening-net;
+        if (audit && (opening || ending || net || !Number.isFinite(gain))) {
+          const issue=!Number.isFinite(opening) ? '缺少期初 '+a.currency+' 汇率' :
+            !Number.isFinite(ending) ? '缺少今日 '+a.currency+' 汇率' :
+            !Number.isFinite(net) ? '缺少出入金汇率' : undefined;
+          audit.push({label:a.name+' · 现金',basis:'已剔除归入持仓的交易和分红',opening,ending,adjustment:-net,gain,issue});
+        }
         if (!Number.isFinite(gain)) {
           skippedKeys?.push('cash:'+a.id);
           excluded.push(a.name+'现金');

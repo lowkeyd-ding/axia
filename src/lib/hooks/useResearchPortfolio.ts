@@ -17,7 +17,8 @@ export function useResearchPortfolio(masked=false) {
   const { rates, valuation: fxRates, loading: fxLoading } = useFxRates();
   const valuation = useValuation();
   const {transfers} = valuation;
-  const pnlStats = usePnLStats();
+  const stats = usePnLStats();
+  const pnlStats = useMemo(()=>({daily:stats.daily,monthly:stats.monthly,yearly:stats.yearly}),[stats]);
   const dashboard = useMemo(() => buildDashboardSummary({
     accounts,
     positions,
@@ -58,5 +59,5 @@ export function useResearchPortfolio(masked=false) {
     target:activeTargetAllocation, pnl:pnlStats, missing:dashboard.health.missingMonthEndSnapshots,
     complete:dashboard.health.dataQuality.complete,
   }) : null, [masked, positions, accounts, fxRates, assetAllocations, activeTargetAllocation, pnlStats, dashboard.health]);
-  return {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers,rates,valuation};
+  return {brief,assetAllocations,pnlStats,yearLines:stats.yearLines,fxRates,fxLoading,transfers,rates,valuation};
 }

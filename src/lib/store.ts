@@ -554,6 +554,8 @@ export const useAppStore = create<AppState>()(
       Object.assign(roundedUpdates, updateLegacyBaselines(position, roundedUpdates.currentPrice, dateChanged));
     }
 
+    // A locked opening rate is valid only for the original entry date.
+    if (dateChanged) roundedUpdates.openingFx=updates.openingFx;
     const updatedPosition: Position = {
       ...position,
       ...updates,
@@ -566,7 +568,8 @@ export const useAppStore = create<AppState>()(
         if (updates.quantity===undefined && updates.avgCost===undefined && updates.buyDate===undefined) return l;
         if (l.positionId!==id || l.sourceTradeId || state.trades.some(t=>t.positionId===id)) return l;
         return {...l,opening:true,quantity:updatedPosition.quantity,remainingQuantity:updatedPosition.quantity,
-          price:updatedPosition.avgCost,executedAt:updatedPosition.buyDate || l.executedAt};
+          price:updatedPosition.avgCost,executedAt:updatedPosition.buyDate || l.executedAt,
+          fxToCny:dateChanged ? updatedPosition.openingFx : l.fxToCny};
       }),
     }));
     scheduleCloudSync();

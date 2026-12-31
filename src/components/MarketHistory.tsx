@@ -5,7 +5,7 @@ import { useAppStore } from '@/lib/store';
 import { useFxRates } from '@/lib/hooks/useFxRates';
 import { getBusinessDate,ledgerDate,shiftDate } from '@/lib/businessDate';
 import { getPositionCurrency } from '@/lib/fx';
-import { closeAt,historyKey,normalizePoints,periodEnds,type MarketHistory,type Series } from '@/lib/marketHistory';
+import { closeAt,historyKey,historyStart,normalizePoints,periodEnds,type MarketHistory,type Series } from '@/lib/marketHistory';
 import { ledgerInputs } from '@/lib/ledgerInputs';
 
 const HistoryContext=createContext<{history:MarketHistory;loading:boolean;retry:()=>void;missing:string[];today:string}>({
@@ -23,12 +23,12 @@ export function MarketProvider({children}:{children:ReactNode}) {
     const keys=new Set<string>();
     function currency(code:string) { if (/^(USD|HKD|EUR|JPY|GBP)$/.test(code)) keys.add(historyKey('fx',code)); }
     accounts.forEach(a=>currency(a.currency));
-    const start=shiftDate(today,-365);
+    const start=historyStart(today);
     for (const p of [...positions,...trades.filter(t=>ledgerDate(t.executedAt)>=start)]) {
+      currency(getPositionCurrency(p.symbol,p.assetType,'currency' in p?p.currency:undefined,accounts.find(a=>a.id===p.accountId)?.currency || 'CNY'));
       if (p.assetType!=='stock' && p.assetType!=='fund') continue;
       if (!/^[a-zA-Z0-9.-]{1,16}$/.test(p.symbol)) continue;
       keys.add(historyKey(p.assetType,p.symbol));
-      currency(getPositionCurrency(p.symbol,p.assetType,'currency' in p?p.currency:undefined,accounts.find(a=>a.id===p.accountId)?.currency || 'CNY'));
     }
     return [...keys].sort().join(',');
   },[accounts,trades,positions,today]);
@@ -41,7 +41,7 @@ export function MarketProvider({children}:{children:ReactNode}) {
   useEffect(()=>{
     const controller=new AbortController();
     // Trailing year plus the same 14-day holiday lookback used by historicalPrice.
-    const end=periodEnds(today)[0],start=shiftDate(today,-379);
+    const end=periodEnds(today)[0],start=shiftDate(historyStart(today),-14);
     const result:MarketHistory={};
     const keys=request?request.split(','):[];
     const pending:string[]=[];

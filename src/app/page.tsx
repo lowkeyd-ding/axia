@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import AnnualBreakdown from '@/components/AnnualBreakdown';
 import AssetTrend from '@/components/AssetTrend';
 import { usePrivacy } from '@/components/Privacy';
 import Icon from '@/components/Icon';
@@ -49,7 +50,7 @@ export default function HomePage() {
   });
   const [allocationError, setAllocationError] = useState<string | null>(null);
   const {masked,setMasked}=usePrivacy();
-  const {brief,assetAllocations,pnlStats,fxRates,fxLoading,transfers,rates,valuation}=useResearchPortfolio(masked);
+  const {brief,assetAllocations,pnlStats,yearLines,fxRates,fxLoading,transfers,rates,valuation}=useResearchPortfolio(masked);
   const {today,loading:historyLoading}=useHistoryStatus();
   const returnsLoading=historyLoading || (fxLoading && rates.asOf !== today &&
     (accounts.some(a=>a.currency !== 'CNY') || positions.some(p=>getPositionCurrency(p.symbol,p.assetType,p.currency,'CNY') !== 'CNY')));
@@ -349,6 +350,7 @@ export default function HomePage() {
               </div>)}
           </div>
           <p className="mt-3 text-xs leading-5 text-zinc-500">仅统计当期数据齐全的资产，缺少价格、汇率或期初记录的项目补齐后自动计入。收益率以计入部分的期初资产加正净入金为分母。</p>
+          {!returnsLoading && <AnnualBreakdown today={today} lines={yearLines} total={pnlStats.yearly}/>}
           <HistoryStatus/>
         </section>
         {snapshots.length>=2 && <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">

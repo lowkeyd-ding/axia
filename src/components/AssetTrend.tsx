@@ -6,11 +6,12 @@ import type { Snapshot } from '@/types';
 import { getBusinessDate, ledgerDate, shiftDate } from '@/lib/businessDate';
 import { formatCurrency } from '@/utils/format';
 import Icon from './Icon';
-import { netReturnSeries, type ReturnObservation } from '@/lib/returnTrend';
+import { periodEnds } from '@/lib/marketHistory';
+import { netReturnSeries, type TrendRange, type ReturnObservation } from '@/lib/returnTrend';
 import { getPnLColor } from '@/config/colors';
 
 const ranges = [
-  ['1周', 7], ['1月', 30], ['3月', 90], ['1年', 365], ['全部', 0],
+  ['1周', 7], ['1月', 30], ['3月', 90], ['今年', 'ytd'], ['1年', 365], ['全部', 0],
 ] as const;
 
 type RecordPoint = Pick<Snapshot, 'date' | 'totalValue' | 'dataQuality'>;
@@ -76,11 +77,13 @@ export default function AssetTrend({ records, current, returns, loading }: {
   returns?: ReturnObservation[];
   loading?: boolean;
 }) {
-  const [days, setDays] = useState<number>(365);
+  const [selection, setDays] = useState<TrendRange>();
   const [mode, setMode] = useState<'net' | 'assets'>();
   const today = getBusinessDate();
   const assets = assetSeries(records, current, today);
-  const since = shiftDate(today, -days);
+  const yearEnd = periodEnds(today)[2];
+  const days = selection ?? (returns?.some(p=>p.date===yearEnd) ? 'ytd' : 365);
+  const since = days==='ytd' ? yearEnd : shiftDate(today, -days);
   const net = mode ? mode === 'net' : Boolean(loading || returns?.length || (returns && assets.length < 2));
   const result = netReturnSeries(returns ?? [], today, days);
   const points = net ? result.points : days ? assets.filter(p => p.date >= since) : assets;
@@ -94,6 +97,7 @@ export default function AssetTrend({ records, current, returns, loading }: {
         <button aria-pressed={!net} onClick={()=>setMode('assets')}>总资产</button>
       </div>
       {net && points.length >= 2 && <b className={getPnLColor(gain)}>
+        {result.excluded.length>0 && <span className="mr-2 text-xs font-normal text-amber-700">部分收益</span>}
         {formatCurrency(gain,'CNY',{showSign:true})}
       </b>}
     </div>}
@@ -107,16 +111,17 @@ export default function AssetTrend({ records, current, returns, loading }: {
           <Curve key={String(net)+days} points={points} net={net}/>
           <figcaption><time>{points[0].date}</time>{net ? '已扣除净入金' : '总资产走势 · 含出入金'}<time>{points.at(-1)!.date}</time></figcaption>
         </> : <div className="curve flex items-center justify-center text-sm text-zinc-500">
-          该时段记录不足，<button className="text-blue-600" onClick={()=>setDays(0)}>查看全部</button>
+          {days==='ytd' && net ? '缺少可核对的上年末基准，' : '该时段记录不足，'}<button className="text-blue-600" onClick={()=>setDays(0)}>查看全部</button>
         </div>}
         <div className="trend-ranges" role="group" aria-label="走势区间">
           {ranges.map(([label, length]) => <button key={length} aria-pressed={length===days}
-            title={length ? '近'+length+'天' : '全部记录'} onClick={()=>setDays(length)}>{label}</button>)}
+            title={length==='ytd' ? '以上年末为基准' : length ? '近'+length+'天' : '全部记录'} onClick={()=>setDays(length)}>{label}</button>)}
         </div>
         {net && points.length >= 2 && <details className="mt-2 text-xs leading-5 text-zinc-500">
           <summary className="cursor-pointer">
             {result.excluded.length > 0 && <span className="text-amber-700">已跳过 {result.excluded.length} 项 · </span>}
-            自动回算 · 今日按账本现价估算
+            {days && points[0].date>since ? '仅从 '+points[0].date+' 起 · ' : ''}
+            {days==='ytd' ? '今年' : days===365 ? '近 365 天' : '自动回算'} · 今日按账本现价估算
           </summary>
           <p>按图中首日归零，扣除出入金和首次录入的本金。近一年使用交易、历史行情和汇率，更早的日期依赖已有快照。未记录的交易和分红无法还原。</p>
           {result.excluded.length > 0 && <p className="break-words">未计入 {result.excluded.join('、')}</p>}

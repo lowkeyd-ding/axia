@@ -132,3 +132,12 @@ it('reads fund net values as data without executing remote scripts',async()=>{
   const result=await fetchSeries('fund','110022','2026-01-01',day);
   expect(result.points).toEqual([{date:day,close:2.15}]);
 });
+
+it('revalues opening principal at the corrected buy date without reusing the previous FX lock',()=>{
+  const id=store.getState().addPosition({...manual,symbol:'00700',openingFx:.85}).data!.id;
+  const buyDate='2026-02-03';
+  store.getState().updatePosition(id,{buyDate});
+  const {account,ctx}=calculate({'fx:HKD':{kind:'fx',symbol:'HKD',currency:'CNY',source:'test',points:[{date:buyDate,close:.9}]}});
+  expect(ctx.transfers[0].fxToCny).toBe(.9);
+  expect(account.yearly.change).toBe(120);
+});

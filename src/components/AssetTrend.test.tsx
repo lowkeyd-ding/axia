@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { getBusinessDate, shiftDate } from '@/lib/businessDate';
+import { periodEnds } from '@/lib/marketHistory';
 import AssetTrend, { assetSeries } from './AssetTrend';
 
 afterEach(cleanup);
@@ -41,12 +42,25 @@ describe('总资产走势', () => {
 });
 
 describe('收益与总资产切换', () => {
+  it('有上年末基准时默认显示今年，缺项标明部分收益',()=>{
+    const today=getBusinessDate();
+    const start=periodEnds(today)[2];
+    const returns=[{date:start,remaining:-1455000,scope:'partial',excluded:['理财']}];
+    render(<AssetTrend records={[]} current={1200} returns={returns}/>);
+    expect(screen.getByRole('button',{name:'今年'})).toHaveAttribute('aria-pressed','true');
+    expect(screen.getByText('部分收益')).toBeInTheDocument();
+    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext',expect.stringContaining('-¥1,455,000.00'));
+    fireEvent.click(screen.getByRole('button',{name:'1年'}));
+    expect(screen.getByRole('button',{name:'1年'})).toHaveAttribute('aria-pressed','true');
+  });
+
   it('没有快照也可显示净收益，切换区间后按首日归零', () => {
     const today = getBusinessDate();
     const returns = [60,5].map((day,i)=>({
       date:shiftDate(today,-day),remaining:i ? -30 : 200,scope:'stock',excluded:['手工理财'],
     }));
     render(<AssetTrend records={[]} current={1200} returns={returns}/>);
+    fireEvent.click(screen.getByRole('button',{name:'1年'}));
     expect(screen.getByRole('slider',{name:'查看各日累计净收益'})).toHaveAttribute('aria-valuetext',expect.stringContaining('200.00'));
     expect(screen.getByText(/已跳过 1 项/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'1周'}));

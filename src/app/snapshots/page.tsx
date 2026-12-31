@@ -20,7 +20,7 @@ import { ASSET_TYPES, ASSET_TYPE_CONFIG, type AssetType, type Snapshot, type Pos
 import { useValuation } from '@/components/MarketHistory';
 import { historyRate } from '@/lib/marketHistory';
 import { useFxRates } from '@/lib/hooks/useFxRates';
-import { holdingsIncludingClosed, quantityAtDate, historicalPrice } from '@/lib/returnEngine';
+import { holdingGroups, quantityAtDate, historicalPrice } from '@/lib/returnEngine';
 import { convertToAccountCNY, getPositionCurrency, rateOf, validRate } from '@/lib/fx';
 import { formatCurrency, formatDualCurrency, formatPercent } from '@/utils/format';
 import { computeCashFlowAdjustedPerformance } from '@/lib/performance';
@@ -198,7 +198,7 @@ export default function SnapshotsPage() {
   const past=!!day && day<getBusinessDate();
   const previous=snapshots.find(s=>s.date===day && s.dataQuality?.complete!==false);
   const currencyOf=(p:typeof positions[number])=>getPositionCurrency(p.symbol,p.assetType,p.currency,accounts.find(a=>a.id===p.accountId)?.currency || 'CNY');
-  const held=past ? holdingsIncludingClosed(positions,trades).filter(p=>quantityAtDate(p,trades,day)>0) : positions;
+  const held=past ? holdingGroups(positions,trades).filter(g=>!g.ambiguous && quantityAtDate(g.position,g.rows,day)>0).map(g=>g.position) : positions;
   const codes=Array.from(new Set([...accounts.map(a=>a.currency),...held.map(currencyOf)])).filter(c=>c!=='CNY');
   const locked:Record<string,number>={CNY:1};
   const sources:Record<string,string>={};
@@ -210,7 +210,7 @@ export default function SnapshotsPage() {
       sources[code]=past ? (value?'手工核对 '+day:previous?.fxSource?.[code] || (previous?.fxToCny?.[code]?'已存快照':'Frankfurter 历史参考汇率')) : fxRates.sources?.[code] || day;
     }
   }
-  const missingPrices=past ? [...new Map(held.filter(p=>!historicalPrice(p,day,priceSnapshots)).map(p=>[p.assetType+p.symbol,p])).values()] : [];
+  const missingPrices=past ? [...new Map(held.filter(p=>!historicalPrice(p,day,priceSnapshots,currencyOf(p))).map(p=>[p.assetType+p.symbol,p])).values()] : [];
   const quotes=[...priceSnapshots,...missingPrices.map(p=>({symbol:p.symbol,assetType:p.assetType,date:day,
     price:Number(priceInputs[day+p.assetType+p.symbol]),currency:currencyOf(p),source:'manual'}))];
   const historical = past ? buildSnapshotAtDate({ date: day, accounts, positions, trades, transfers, fxRates,

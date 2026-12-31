@@ -25,24 +25,53 @@ export function quantityAtDate(position: Holding, trades: Execution[], date: str
   return Math.round((prior + (position.buyDate && dayOf(position.buyDate)<=date ? opening : 0))*1e6)/1e6;
 }
 
-export function holdingsIncludingClosed(positions: Position[], trades: Trade[]) {
-  const map = new Map(positions.map(p=>[instrumentKey(p),p]));
+// A symbol identifies a quote, not a position. Keep each row (including closed
+// lots) and assign every execution once, also when reversing cash movements.
+export function holdingGroups(positions: Position[], trades: Trade[]) {
+  type Group = {position:Position; rows:Trade[]; ambiguous:boolean};
+  const groups:Group[]=[];
+  const index=new Map<string,Map<string,Group>>();
+  function add(position:Position) {
+    const key=instrumentKey(position);
+    const group:Group={position,rows:[],ambiguous:false};
+    groups.push(group);
+    if (!index.has(key)) index.set(key,new Map());
+    index.get(key)!.set(position.id,group);
+    return group;
+  }
+  for (const p of positions) add(p);
+  function closed(t:Trade) {
+    return add({id:t.positionId || instrumentKey(t), name:t.name, symbol:t.symbol,
+      accountId:t.accountId, assetType:t.assetType, currentPrice:0, quantity:0,
+      avgCost:0, createdAt:t.createdAt, updatedAt:t.createdAt});
+  }
+  // Resolve linked trades first, so the outcome of legacy matching is order independent.
   for (const t of trades) {
     const key=instrumentKey(t);
-    if (!map.has(key)) map.set(key, {
-      id:t.positionId || key, name:t.name, symbol:t.symbol, accountId:t.accountId, assetType:t.assetType,
-      currentPrice:0, quantity:0, avgCost:0, createdAt:t.createdAt, updatedAt:t.createdAt,
-    });
+    if (t.positionId && !index.get(key)?.has(t.positionId)) closed(t);
   }
-  return [...map.values()];
+  for (const t of trades) {
+    const key=instrumentKey(t);
+    const candidates=index.get(key);
+    if (!candidates) {
+      closed(t).rows.push(t);
+    } else if (t.positionId) {
+      candidates.get(t.positionId)!.rows.push(t);
+    } else {
+      if (candidates.size>1) for (const g of candidates.values()) g.ambiguous=true;
+      // For ambiguous groups this is only used to neutralize cash, never to value a position.
+      candidates.values().next().value!.rows.push(t);
+    }
+  }
+  return groups;
 }
 
-export function historicalPrice(p: Pick<Position,'symbol'|'assetType'>, day: string, prices: Quote[]) {
+export function historicalPrice(p: Pick<Position,'symbol'|'assetType'>, day: string, prices: Quote[], currency?: string) {
   // Weekends may carry Friday's close. Do not silently stretch older observations across gaps.
   const weekday = new Date(day).getUTCDay();
   const historyMin = shiftDate(day,-14);
   const min = shiftDate(day,weekday===0 ? -2 : weekday===6 ? -1 : 0);
-  return prices.filter(q=> q.symbol.toUpperCase()===p.symbol.toUpperCase() && (!q.assetType || q.assetType===p.assetType)
+  return prices.filter(q=> (!currency || q.currency===currency) && q.symbol.toUpperCase()===p.symbol.toUpperCase() && (!q.assetType || q.assetType===p.assetType)
     && q.date<=day && q.date>=(q.source?.startsWith('history:')?historyMin:min) && q.price>0 && Number.isFinite(q.price) && q.source!=='rebuild' && q.dataTier!=='realtime'
     && !['stale','estimate','cached'].includes(q.dataTier ?? ''))
     .sort((a,b)=>b.date.localeCompare(a.date) || Number(b.source==='manual')-Number(a.source==='manual'))[0];

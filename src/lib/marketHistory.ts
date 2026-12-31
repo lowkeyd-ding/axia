@@ -15,6 +15,13 @@ export function periodEnds(today:string) {
   return [shiftDate(today,-1),shiftDate(today.slice(0,7)+'-01',-1),shiftDate(today.slice(0,4)+'-01-01',-1)];
 }
 
+// On Dec 31 of a leap year the annual cutoff is 366 days back.
+export function historyStart(today:string) {
+  const rolling=shiftDate(today,-365);
+  const annual=periodEnds(today)[2];
+  return rolling<annual ? rolling : annual;
+}
+
 // Only verified daily series may bridge a market holiday. Retain the actual observation date.
 export function closeAt(series:Series | undefined, day:string) {
   if (!series || !isDay(day)) return;

@@ -1,7 +1,7 @@
 import type { Account, Position, Snapshot, Trade, Transfer, PositionValue, CashAdjustment } from '@/types';
 import { getPositionCurrency, rateOf, type FxRates } from './fx';
 import { getBusinessDate, ledgerDate } from './businessDate';
-import { cashDelta, costAtDate, historicRate, historicalPrice, holdingsIncludingClosed, quantityAtDate, signedAdjustment, type Quote } from './returnEngine';
+import { cashDelta, costAtDate, historicRate, historicalPrice, holdingGroups, quantityAtDate, signedAdjustment, type Quote } from './returnEngine';
 
 export interface MonthEndSnapshotInput {
   date: string;
@@ -58,7 +58,7 @@ export function buildSnapshotAtDate(input: MonthEndSnapshotInput): MonthEndSnaps
   const issues=new Set<string>();
   const exposure: Record<string,number>={};
   const rates: Record<string,number>={CNY:1};
-  const holdings=holdingsIncludingClosed(input.positions,input.trades);
+  const holdings=holdingGroups(input.positions,input.trades);
   const positionValues:PositionValue[]=[];
   const allocationMap=new Map<Position['assetType'],number>();
   function convert(amount:number,code:string) {
@@ -80,15 +80,15 @@ export function buildSnapshotAtDate(input: MonthEndSnapshotInput): MonthEndSnaps
     if (account.createdAt && ledgerDate(account.createdAt)>day && balance!==0) issues.add(account.name+' 缺少开户前的余额依据');
     const cash=convert(balance,code);
     let investments=0;
-    for (const p of holdings.filter(h=>h.accountId===account.id)) {
-      const quantity=quantityAtDate(p,input.trades,day);
+    for (const {position:p,rows,ambiguous} of holdings.filter(h=>h.position.accountId===account.id)) {
+      if (ambiguous) {issues.add(p.symbol+' 交易未关联具体持仓');continue;}
+      const quantity=quantityAtDate(p,rows,day);
       if (quantity===0) continue;
       if (!Number.isFinite(quantity) || quantity<0) {issues.add(p.symbol+' 缺少期初头寸');continue;}
-      const q=historicalPrice(p,day,input.priceSnapshots);
-      if (!q) { issues.add(p.symbol+' 缺少有效历史价格'); continue; }
       const currency=getPositionCurrency(p.symbol,p.assetType,p.currency,code);
-      if (q.currency!==currency) {issues.add(p.symbol+' 行情币种不匹配');continue;}
-      const avgCost=costAtDate(p,input.trades,day);
+      const q=historicalPrice(p,day,input.priceSnapshots,currency);
+      if (!q) { issues.add(p.symbol+' 缺少有效历史价格'); continue; }
+      const avgCost=costAtDate(p,rows,day);
       if (!Number.isFinite(avgCost)) {issues.add(p.symbol+' 缺少买入批次');continue;}
       const value=convert(q.price*quantity,currency);
       const cost=avgCost*quantity*(rates[currency] ?? 0);
